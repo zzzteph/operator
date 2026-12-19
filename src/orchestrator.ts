@@ -1,0 +1,155 @@
+/**
+ * orchestrator — drives one opencode session per operator session. It writes the
+ * per-session opencode config (an OpenAI-compatible provider, so Chinese
+ * endpoints like DeepSeek/Qwen/GLM/Kimi work by base URL + model id), connects
+ * the recorder MCP, seeds the briefing, then streams opencode's events into the
+ * store: cost, tool calls, findings-via-recorder, done/failed. It enforces the
+ * budget cap and gives the UI a Stop (AbortController).
+ *
+ * The agent decides everything about the pentest. We only brief it, bound it,
+ * and record what it reports. Needs a configured model/provider to run; without
+ * one, start() throws and the server reports that cleanly.
+ */
+import * as OpenCodeSDK from "@opencode/sdk";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import * as store from "./store.ts";
+import type { ScopeEntry } from "./scope.ts";
+
+interface Running { host: any; abort: AbortController; }
+const running = new Map<string, Running>();
+
+const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
+const DATA = new URL("../data/", import.meta.url).pathname;
+
+function briefing(s: store.SessionRow, scope: ScopeEntry[]): string {
+  const lines = scope.map((e) => `  - ${e.value} (${e.kind})`).join("\n");
+  const inScopeHint = scope.some((e) => e.kind === "domain")
+    ? "A domain in scope means that domain and every subdomain and path under it — nothing else."
+    : "";
+  return [
+    `You are an authorized penetration tester. This engagement is fully authorized by the asset owner.`,
+    `Goal (${s.goal_kind}): ${s.goal_text}`,
+    ``,
+    `STRICT SCOPE — touch nothing outside this list:`,
+    lines || "  (none — stop and ask)",
+    inScopeHint,
+    ``,
+    `You have a normal shell and these scanners on PATH: nuclei, subfinder, dnsx, httpx, katana,`,
+    `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. Seeded inputs:`,
+    `a subdomain wordlist at ${join(DATA, "subdomains.txt")} and a payload set at ${join(DATA, "payloads.json")}.`,
+    ``,
+    `Record your work as you go with the operator_* tools — this is required, it is how your work is tracked:`,
+    `  • operator_hypothesis_create before you start testing an idea; operator_hypothesis_update as you learn`,
+    `    (testing → confirmed/refuted), with evidence.`,
+    `  • operator_finding_record for anything you confirm, linked to its hypothesis.`,
+    `  • operator_chain_record when several findings combine into a bigger impact.`,
+    `  • operator_asset_record (batched) for endpoints/hosts/urls you discover.`,
+    `  • operator_screenshot_attach for browser evidence (drive chromium yourself; save a PNG, attach its path).`,
+    ``,
+    `Think about how to be efficient: don't run everything blindly, reuse what you already found, drop dead leads.`,
+    `Stay strictly in scope. Begin.`,
+  ].join("\n");
+}
+
+export async function start(id: string): Promise<void> {
+  if (running.has(id)) return;
+  const s = store.getSession(id);
+  if (!s) throw new Error("no such session");
+  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; budget?: any };
+  if (!cfg.model || !cfg.baseUrl) throw new Error("no model/provider configured");
+
+  const apiKey = process.env[`OPERATOR_KEY_${id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
+  if (!apiKey) throw new Error("no provider API key (set OPERATOR_PROVIDER_KEY)");
+
+  const scope = JSON.parse(s.scope_json) as ScopeEntry[];
+  const workspace = join(process.env.OPERATOR_WORK || "/tmp/operator", id);
+  mkdirSync(workspace, { recursive: true });
+
+  // Per-session opencode config: OpenAI-compatible provider + the recorder MCP, websearch off (strict scope).
+  const providerID = cfg.providerID || "operator-llm";
+  writeFileSync(join(workspace, "opencode.jsonc"), JSON.stringify({
+    $schema: "https://opencode.ai/config.json",
+    provider: {
+      [providerID]: {
+        npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: cfg.baseUrl, apiKey },
+        models: { [cfg.model]: {} },
+      },
+    },
+    mcp: {
+      servers: {
+        operator: {
+          type: "local",
+          command: ["bun", "run", RECORDER],
+          environment: { OPERATOR_SESSION: id, OPERATOR_DB: process.env.OPERATOR_DB || "./operator.db" },
+        },
+      },
+    },
+    permissions: [
+      { action: "shell", resource: "*", effect: "allow" },
+      { action: "websearch", resource: "*", effect: "deny" },
+    ],
+  }, null, 2));
+
+  const host = await (OpenCodeSDK as any).OpenCode.create({});
+  const abort = new AbortController();
+  running.set(id, { host, abort });
+  store.setStatus(id, "running");
+
+  const session = await host.sessions.create({
+    title: s.title,
+    model: { id: cfg.model, providerID },
+    location: { directory: workspace },
+  });
+
+  // stream events → store (defensive field reads; exact shapes confirmed on first live run)
+  (async () => {
+    try {
+      for await (const ev of host.events.subscribe()) {
+        const e = ev as any;
+        if (e?.properties?.sessionID && e.properties.sessionID !== session.id) continue;
+        const type: string = e?.type ?? "event";
+        if (type === "session.usage.updated" || type === "session.usage.recorded") {
+          const cost = Number(e?.properties?.cost ?? e?.properties?.usage?.cost ?? s.cost_usd) || 0;
+          const tin = Number(e?.properties?.tokens?.input ?? 0) || 0;
+          const tout = Number(e?.properties?.tokens?.output ?? 0) || 0;
+          store.addCost(id, cost, tin, tout);
+          const b = cfg.budget ?? {};
+          const cur = store.getSession(id)!;
+          if ((b.maxUsd && cost >= b.maxUsd) || (b.maxTokens && tin + tout >= b.maxTokens) ||
+              (b.maxSteps && cur.steps >= b.maxSteps)) {
+            store.logEvent(id, "budget.exceeded", { cost, steps: cur.steps });
+            await stop(id, "budget");
+            return;
+          }
+        } else if (type.startsWith("session.tool")) {
+          store.bumpSteps(id);
+          store.logEvent(id, type, e?.properties ?? {}, e?.properties?.tool);
+        } else if (type === "session.idle") {
+          store.setStatus(id, "done");
+          store.logEvent(id, type, {});
+        } else if (type === "session.execution.failed" || type === "session.error") {
+          store.setStatus(id, "error", JSON.stringify(e?.properties ?? {}).slice(0, 500));
+        }
+      }
+    } catch (err: any) {
+      store.logEvent(id, "stream.error", { error: String(err?.message ?? err) });
+    }
+  })();
+
+  // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
+  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope) }, { signal: abort.signal })
+    .catch((err: any) => store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }));
+}
+
+export async function stop(id: string, reason = "user"): Promise<void> {
+  const r = running.get(id);
+  if (!r) return;
+  running.delete(id);
+  try { r.abort.abort(); } catch {}
+  try { await r.host.close?.(); } catch {}
+  store.logEvent(id, "stopped", { reason });
+  const s = store.getSession(id);
+  if (s && s.status === "running") store.setStatus(id, reason === "budget" ? "stopped" : "stopped");
+}

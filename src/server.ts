@@ -1,0 +1,174 @@
+/**
+ * server — Bun HTTP. Serves the UI and a small JSON API. Every list endpoint
+ * filters + paginates server-side and returns a total, so the browser never
+ * holds more than one page (built to stay quick at 10k+ rows). Live updates ride
+ * a lightweight SSE tick (counts + latest event id), and the page refetches the
+ * page it is showing — we never stream thousands of rows down a socket.
+ */
+import * as store from "./store.ts";
+import { parseScope } from "./scope.ts";
+import { VERSION } from "./version.ts";
+
+const DIR = new URL("../web/", import.meta.url).pathname;
+store.open();
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+const bad = (msg: string, status = 400) => json({ error: msg }, status);
+
+function pageParams(u: URL): store.PageQuery {
+  const g = (k: string) => u.searchParams.get(k) ?? undefined;
+  return {
+    q: g("q"), status: g("status"), severity: g("severity"), kind: g("kind"),
+    limit: g("limit") ? Number(g("limit")) : undefined,
+    offset: g("offset") ? Number(g("offset")) : undefined,
+  };
+}
+
+async function serveStatic(path: string): Promise<Response> {
+  const safe = path.replace(/\.\.+/g, ".").replace(/^\/+/, "");
+  const file = Bun.file(DIR + (safe || "index.html"));
+  if (await file.exists()) return new Response(file);
+  return new Response("not found", { status: 404 });
+}
+
+const server = Bun.serve({
+  port: Number(process.env.PORT || 8080),
+  idleTimeout: 120,
+  async fetch(req) {
+    const u = new URL(req.url);
+    const p = u.pathname;
+
+    // ---- static UI ----
+    if (req.method === "GET" && !p.startsWith("/api/")) {
+      if (p === "/") return serveStatic("index.html");
+      return serveStatic(p);
+    }
+
+    // ---- API ----
+    try {
+      if (p === "/api/version") return json({ version: VERSION });
+
+      if (p === "/api/sessions" && req.method === "GET") return json(store.listSessions());
+
+      if (p === "/api/sessions" && req.method === "POST") {
+        const b = await req.json().catch(() => ({})) as any;
+        if (!b.title || !b.goalText) return bad("title and goalText are required");
+        const scope = parseScope(b.scope ?? []);
+        // config_json never stores the API key — only non-secret shape.
+        const config = { model: b.model ?? "", providerID: b.providerID ?? "openai-compatible",
+                         baseUrl: b.baseUrl ?? "", budget: b.budget ?? {}, netGuard: b.netGuard ?? (b.goalKind !== "ctf") };
+        const id = store.createSession({
+          title: b.title, goalKind: b.goalKind === "ctf" ? "ctf" : "bugbounty",
+          goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
+        });
+        return json({ id });
+      }
+
+      const m = p.match(/^\/api\/sessions\/([^/]+)(\/[a-z]+)?$/);
+      if (m) {
+        const id = m[1]!;
+        const sub = m[2]?.slice(1);
+        const s = store.getSession(id);
+        if (!s) return bad("no such session", 404);
+
+        if (!sub && req.method === "GET") return json({ session: s, counts: store.counts(id) });
+
+        if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));
+        if (sub === "findings" && req.method === "GET") return json(store.queryFindings(id, pageParams(u)));
+        if (sub === "assets" && req.method === "GET") return json(store.queryAssets(id, pageParams(u)));
+        if (sub === "chains" && req.method === "GET") return json(store.boardOf(id).chains);
+        if (sub === "events" && req.method === "GET") {
+          const after = Number(u.searchParams.get("after") ?? 0);
+          return json(store.eventsSince(id, after, 200));
+        }
+
+        if (sub === "scope" && req.method === "PATCH") {
+          const b = await req.json().catch(() => ({})) as any;
+          store.setScope(id, JSON.stringify(parseScope(b.scope ?? [])));
+          store.logEvent(id, "scope.edit", { scope: b.scope });
+          return json({ ok: true });
+        }
+
+        // demo data generator — local convenience for load testing the UI (no model needed)
+        if (sub === "demo" && req.method === "POST") {
+          const b = await req.json().catch(() => ({})) as any;
+          const n = Math.min(Math.max(Number(b.n ?? 1000), 1), 20000);
+          seedDemo(id, n);
+          return json({ ok: true, n });
+        }
+
+        if (sub === "start" && req.method === "POST") {
+          // The agent loop needs a configured model/provider (mostly OpenAI-compatible Chinese
+          // endpoints). Wired in src/orchestrator.ts; guarded so the UI runs without a key.
+          try {
+            const { start } = await import("./orchestrator.ts");
+            await start(id);
+            return json({ ok: true });
+          } catch (e: any) {
+            return bad(`cannot start agent: ${e?.message ?? e}. Configure a model/provider first.`, 503);
+          }
+        }
+        if (sub === "stop" && req.method === "POST") {
+          try { const { stop } = await import("./orchestrator.ts"); await stop(id); } catch {}
+          store.setStatus(id, "stopped");
+          return json({ ok: true });
+        }
+
+        // ---- SSE: cheap live tick (counts + max event id). UI refetches its page. ----
+        if (sub === "stream" && req.method === "GET") {
+          let timer: ReturnType<typeof setInterval>;
+          const stream = new ReadableStream({
+            start(ctrl) {
+              const enc = new TextEncoder();
+              let lastSig = "";
+              const tick = () => {
+                const sess = store.getSession(id);
+                const ev = store.eventsSince(id, 0, 1); // cheap existence; real cursor handled client-side
+                const c = store.counts(id);
+                const sig = JSON.stringify({ st: sess?.status, cost: sess?.cost_usd, c });
+                if (sig !== lastSig) {
+                  lastSig = sig;
+                  ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ session: sess, counts: c })}\n\n`));
+                }
+              };
+              tick();
+              timer = setInterval(tick, 1000);
+            },
+            cancel() { clearInterval(timer); },
+          });
+          return new Response(stream, {
+            headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+          });
+        }
+      }
+      return bad("not found", 404);
+    } catch (e: any) {
+      return bad(`server error: ${e?.message ?? e}`, 500);
+    }
+  },
+});
+
+// Demo generator: realistic spread so the filters/pagination have something to chew on.
+function seedDemo(id: string, n: number) {
+  const hosts = ["api", "app", "www", "admin", "staging", "dev", "static", "auth", "pay", "cdn"];
+  const paths = ["/users", "/orders", "/login", "/search", "/products", "/cart", "/admin", "/graphql", "/upload", "/export"];
+  const sevs: store.Severity[] = ["info", "low", "medium", "high", "critical"];
+  const stduses: store.HypothesisStatus[] = ["proposed", "testing", "confirmed", "refuted", "abandoned"];
+  const assets = Array.from({ length: n }, (_, i) => ({
+    kind: "endpoint",
+    value: `https://${hosts[i % hosts.length]}.example.com${paths[i % paths.length]}?id=${i}`,
+    meta: { status: [200, 301, 403, 500][i % 4] },
+  }));
+  store.recordAssets(id, assets);
+  const hcount = Math.max(5, Math.floor(n / 10));
+  for (let i = 0; i < hcount; i++) {
+    const hid = store.createHypothesis(id, `${["IDOR", "SQLi", "XSS", "SSRF", "Auth bypass"][i % 5]} on ${paths[i % paths.length]}`,
+      "auto-seeded demo hypothesis for load testing the board");
+    store.updateHypothesis(hid, stduses[i % stduses.length]);
+    if (i % 7 === 0) store.recordFinding({ sessionId: id, hypothesisId: hid, severity: sevs[i % sevs.length]!, detail: `demo finding #${i}` });
+  }
+  store.logEvent(id, "demo.seed", { n });
+}
+
+console.log(`operator ${VERSION} — http://localhost:${server.port}`);

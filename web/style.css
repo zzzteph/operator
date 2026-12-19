@@ -1,0 +1,46 @@
+/* operator — small readability tweaks on top of Bulma. Dense, high-contrast, scannable. */
+:root { --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+body { background: #fafafa; }
+.mono, .url { font-family: var(--mono); font-size: 0.85rem; word-break: break-all; }
+.url { color: #363636; }
+
+/* sticky session header so cost/stop stay in view while scrolling long lists */
+.session-head { position: sticky; top: 0; z-index: 20; background: #fff; border-bottom: 1px solid #ededed; }
+
+/* dense tables that stay legible at thousands of rows */
+.table td, .table th { padding: 0.35rem 0.6rem; vertical-align: middle; }
+.table tbody tr:hover { background: #f5fbff; }
+.rows-wrap { max-height: 65vh; overflow: auto; border: 1px solid #ededed; border-radius: 6px; background: #fff; }
+
+/* severity + status color keys, used as Bulma tags */
+.sev-critical { background:#feecf0; color:#cc0f35; }
+.sev-high     { background:#fff3e0; color:#b86a00; }
+.sev-medium   { background:#fffbeb; color:#946c00; }
+.sev-low      { background:#eef6ff; color:#1d72aa; }
+.sev-info     { background:#f0f0f0; color:#555; }
+
+.st-confirmed { background:#e8f8ef; color:#1a7f45; }
+.st-testing   { background:#fff8e6; color:#946c00; }
+.st-proposed  { background:#eef2f7; color:#4a5568; }
+.st-refuted   { background:#f3f3f3; color:#777; text-decoration: line-through; }
+.st-abandoned { background:#f3f3f3; color:#999; }
+
+/* board columns */
+.board { display:grid; grid-template-columns: repeat(5, 1fr); gap: 0.75rem; }
+.board .col { background:#fff; border:1px solid #ededed; border-radius:6px; display:flex; flex-direction:column; min-height: 50vh; }
+.board .col > header { padding:0.5rem 0.75rem; border-bottom:1px solid #ededed; font-weight:600; display:flex; justify-content:space-between; }
+.board .col .body { padding:0.5rem; overflow:auto; max-height:62vh; }
+.hyp { border:1px solid #ededed; border-radius:6px; padding:0.5rem 0.6rem; margin-bottom:0.5rem; cursor:pointer; background:#fff; }
+.hyp:hover { border-color:#b5d7ff; }
+.hyp .t { font-weight:600; font-size:0.9rem; }
+.hyp .r { color:#777; font-size:0.8rem; margin-top:0.15rem; }
+@media (max-width: 1100px){ .board { grid-template-columns: repeat(2, 1fr); } }
+
+.facets .tag { cursor:pointer; margin:0 0.25rem 0.25rem 0; }
+.facets .tag.active { outline:2px solid #3273dc; }
+.pager { display:flex; align-items:center; gap:0.75rem; }
+.muted { color:#8a8a8a; }
+.cost { font-variant-numeric: tabular-nums; }
+.scope-chip { font-family: var(--mono); font-size: 0.75rem; }
+.clickable { cursor: pointer; }

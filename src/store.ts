@@ -1,0 +1,249 @@
+/**
+ * store — the operator's single source of truth (bun:sqlite). The orchestrator
+ * writes sessions/events/cost; the recorder MCP writes hypotheses/findings/
+ * chains/screenshots; the web server tails all of it to the UI. One file, WAL
+ * mode, safe for the orchestrator process and the MCP child to share.
+ */
+import { Database } from "bun:sqlite";
+
+export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
+export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
+export type Severity = "info" | "low" | "medium" | "high" | "critical";
+
+export interface SessionRow {
+  id: string;
+  title: string;
+  status: SessionStatus;
+  goal_kind: "ctf" | "bugbounty";
+  goal_text: string;
+  scope_json: string;            // ScopeEntry[]
+  config_json: string;           // model, gateway(no secret), budget, netGuard
+  cost_usd: number;
+  tokens_in: number;
+  tokens_out: number;
+  steps: number;
+  created_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+  error: string | null;
+}
+
+let db: Database | null = null;
+
+export function open(path = process.env.OPERATOR_DB || "./operator.db"): Database {
+  if (db) return db;
+  db = new Database(path, { create: true });
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+  migrate(db);
+  return db;
+}
+
+function migrate(d: Database) {
+  d.exec(`
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+    goal_kind TEXT NOT NULL, goal_text TEXT NOT NULL, scope_json TEXT NOT NULL,
+    config_json TEXT NOT NULL, cost_usd REAL NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+    steps INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+    started_at INTEGER, ended_at INTEGER, error TEXT
+  );
+  CREATE TABLE IF NOT EXISTS hypotheses (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, rationale TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'proposed', evidence_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS findings (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    hypothesis_id TEXT, severity TEXT NOT NULL, detail TEXT NOT NULL,
+    request TEXT, response TEXT, created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS chains (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    hypothesis_ids_json TEXT NOT NULL DEFAULT '[]', steps_json TEXT NOT NULL DEFAULT '[]',
+    impact TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS screenshots (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    hypothesis_id TEXT, path TEXT NOT NULL, caption TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS assets (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, value TEXT NOT NULL, meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL, type TEXT NOT NULL, tool TEXT, payload_json TEXT NOT NULL DEFAULT '{}'
+  );
+  CREATE INDEX IF NOT EXISTS idx_hyp_session ON hypotheses(session_id, status);
+  CREATE INDEX IF NOT EXISTS idx_find_session ON findings(session_id, severity);
+  CREATE INDEX IF NOT EXISTS idx_evt_session ON events(session_id, id);
+  CREATE INDEX IF NOT EXISTS idx_asset_session ON assets(session_id, kind);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_uniq ON assets(session_id, kind, value);
+  `);
+}
+
+const now = () => Date.now();
+export const uid = (p: string) => `${p}_${now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+// ---- sessions ----
+export function createSession(s: {
+  title: string; goalKind: "ctf" | "bugbounty"; goalText: string;
+  scopeJson: string; configJson: string;
+}): string {
+  const d = open();
+  const id = uid("sess");
+  d.query(`INSERT INTO sessions (id,title,status,goal_kind,goal_text,scope_json,config_json,created_at)
+           VALUES (?,?,?,?,?,?,?,?)`)
+    .run(id, s.title, "configuring", s.goalKind, s.goalText, s.scopeJson, s.configJson, now());
+  return id;
+}
+export function setStatus(id: string, status: SessionStatus, error?: string) {
+  const d = open();
+  const started = status === "running" ? now() : null;
+  const ended = ["stopped","done","error","killed"].includes(status) ? now() : null;
+  d.query(`UPDATE sessions SET status=?,
+            started_at=COALESCE(started_at,?), ended_at=COALESCE(?,ended_at), error=COALESCE(?,error)
+           WHERE id=?`).run(status, started, ended, error ?? null, id);
+}
+export function setScope(id: string, scopeJson: string) {
+  open().query(`UPDATE sessions SET scope_json=? WHERE id=?`).run(scopeJson, id);
+}
+export function addCost(id: string, usd: number, tokensIn: number, tokensOut: number) {
+  open().query(`UPDATE sessions SET cost_usd=?, tokens_in=?, tokens_out=?, steps=steps+0 WHERE id=?`)
+    .run(usd, tokensIn, tokensOut, id);
+}
+export function bumpSteps(id: string) {
+  open().query(`UPDATE sessions SET steps=steps+1 WHERE id=?`).run(id);
+}
+export function getSession(id: string): SessionRow | null {
+  return open().query(`SELECT * FROM sessions WHERE id=?`).get(id) as SessionRow | null;
+}
+export function listSessions(): SessionRow[] {
+  return open().query(`SELECT * FROM sessions ORDER BY created_at DESC`).all() as SessionRow[];
+}
+
+// ---- recorder writes (also callable by the MCP child) ----
+export function createHypothesis(sessionId: string, title: string, rationale = ""): string {
+  const id = uid("hyp");
+  open().query(`INSERT INTO hypotheses (id,session_id,title,rationale,status,created_at,updated_at)
+                VALUES (?,?,?,?,'proposed',?,?)`).run(id, sessionId, title, rationale, now(), now());
+  return id;
+}
+export function updateHypothesis(id: string, status?: HypothesisStatus, evidence?: string) {
+  const d = open();
+  const row = d.query(`SELECT evidence_json FROM hypotheses WHERE id=?`).get(id) as { evidence_json: string } | null;
+  if (!row) throw new Error(`no hypothesis ${id}`);
+  const ev = JSON.parse(row.evidence_json) as string[];
+  if (evidence) ev.push(evidence);
+  d.query(`UPDATE hypotheses SET status=COALESCE(?,status), evidence_json=?, updated_at=? WHERE id=?`)
+    .run(status ?? null, JSON.stringify(ev), now(), id);
+}
+export function recordFinding(f: {
+  sessionId: string; hypothesisId?: string; severity: Severity; detail: string; request?: string; response?: string;
+}): string {
+  const id = uid("find");
+  open().query(`INSERT INTO findings (id,session_id,hypothesis_id,severity,detail,request,response,created_at)
+                VALUES (?,?,?,?,?,?,?,?)`)
+    .run(id, f.sessionId, f.hypothesisId ?? null, f.severity, f.detail, f.request ?? null, f.response ?? null, now());
+  return id;
+}
+export function recordChain(c: { sessionId: string; hypothesisIds: string[]; steps: string[]; impact: string; }): string {
+  const id = uid("chain");
+  open().query(`INSERT INTO chains (id,session_id,hypothesis_ids_json,steps_json,impact,created_at)
+                VALUES (?,?,?,?,?,?)`)
+    .run(id, c.sessionId, JSON.stringify(c.hypothesisIds), JSON.stringify(c.steps), c.impact, now());
+  return id;
+}
+export function attachScreenshot(s: { sessionId: string; hypothesisId?: string; path: string; caption?: string; }): string {
+  const id = uid("shot");
+  open().query(`INSERT INTO screenshots (id,session_id,hypothesis_id,path,caption,created_at)
+                VALUES (?,?,?,?,?,?)`).run(id, s.sessionId, s.hypothesisId ?? null, s.path, s.caption ?? "", now());
+  return id;
+}
+export function logEvent(sessionId: string, type: string, payload: unknown, tool?: string) {
+  open().query(`INSERT INTO events (session_id,ts,type,tool,payload_json) VALUES (?,?,?,?,?)`)
+    .run(sessionId, now(), type, tool ?? null, JSON.stringify(payload ?? {}));
+}
+
+/** Batch-insert discovered assets (endpoints/hosts/urls/params), deduped. Built for 10k+ at once. */
+export function recordAssets(sessionId: string, items: { kind: string; value: string; meta?: unknown }[]): number {
+  const d = open();
+  const stmt = d.query(`INSERT OR IGNORE INTO assets (id,session_id,kind,value,meta_json,created_at)
+                        VALUES (?,?,?,?,?,?)`);
+  const tx = d.transaction((rows: typeof items) => {
+    let n = 0;
+    for (const r of rows) { stmt.run(uid("ast"), sessionId, r.kind, r.value, JSON.stringify(r.meta ?? {}), now()); n++; }
+    return n;
+  });
+  return tx(items);
+}
+
+// ---- scale-ready filtered + paginated reads (server-side; the UI never holds 10k rows) ----
+export interface PageQuery { q?: string; status?: string; severity?: string; kind?: string; limit?: number; offset?: number; }
+
+function paginate(baseSql: string, where: string[], params: unknown[], pq: PageQuery) {
+  const d = open();
+  const limit = Math.min(Math.max(pq.limit ?? 50, 1), 500);
+  const offset = Math.max(pq.offset ?? 0, 0);
+  const whereSql = where.length ? " WHERE " + where.join(" AND ") : "";
+  const total = (d.query(`SELECT COUNT(*) n FROM (${baseSql}${whereSql})`).get(...params) as { n: number }).n;
+  const rows = d.query(`${baseSql}${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset);
+  return { total, limit, offset, rows };
+}
+
+export function queryHypotheses(sessionId: string, pq: PageQuery) {
+  const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
+  if (pq.status) { where.push("status = ?"); p.push(pq.status); }
+  if (pq.q) { where.push("(title LIKE ? OR rationale LIKE ?)"); p.push(`%${pq.q}%`, `%${pq.q}%`); }
+  return paginate("SELECT * FROM hypotheses", where, p, pq);
+}
+export function queryFindings(sessionId: string, pq: PageQuery) {
+  const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
+  if (pq.severity) { where.push("severity = ?"); p.push(pq.severity); }
+  if (pq.q) { where.push("detail LIKE ?"); p.push(`%${pq.q}%`); }
+  return paginate("SELECT * FROM findings", where, p, pq);
+}
+export function queryAssets(sessionId: string, pq: PageQuery) {
+  const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
+  if (pq.kind) { where.push("kind = ?"); p.push(pq.kind); }
+  if (pq.q) { where.push("value LIKE ?"); p.push(`%${pq.q}%`); }
+  return paginate("SELECT * FROM assets", where, p, pq);
+}
+
+/** Facet counts for the session — drives the filter chips and the board column badges. */
+export function counts(sessionId: string) {
+  const d = open();
+  const grp = (sql: string) =>
+    Object.fromEntries((d.query(sql).all(sessionId) as { k: string; n: number }[]).map((r) => [r.k, r.n]));
+  const one = (sql: string) => (d.query(sql).get(sessionId) as { n: number }).n;
+  return {
+    hypothesesByStatus: grp(`SELECT status k, COUNT(*) n FROM hypotheses WHERE session_id=? GROUP BY status`),
+    findingsBySeverity: grp(`SELECT severity k, COUNT(*) n FROM findings WHERE session_id=? GROUP BY severity`),
+    assetsByKind: grp(`SELECT kind k, COUNT(*) n FROM assets WHERE session_id=? GROUP BY kind`),
+    hypotheses: one(`SELECT COUNT(*) n FROM hypotheses WHERE session_id=?`),
+    findings: one(`SELECT COUNT(*) n FROM findings WHERE session_id=?`),
+    assets: one(`SELECT COUNT(*) n FROM assets WHERE session_id=?`),
+    chains: one(`SELECT COUNT(*) n FROM chains WHERE session_id=?`),
+  };
+}
+
+// ---- reads for the UI ----
+export function boardOf(sessionId: string) {
+  const d = open();
+  return {
+    session: getSession(sessionId),
+    hypotheses: d.query(`SELECT * FROM hypotheses WHERE session_id=? ORDER BY created_at`).all(sessionId),
+    findings: d.query(`SELECT * FROM findings WHERE session_id=? ORDER BY created_at`).all(sessionId),
+    chains: d.query(`SELECT * FROM chains WHERE session_id=? ORDER BY created_at`).all(sessionId),
+    screenshots: d.query(`SELECT * FROM screenshots WHERE session_id=? ORDER BY created_at`).all(sessionId),
+  };
+}
+export function eventsSince(sessionId: string, afterId = 0, limit = 200) {
+  return open().query(`SELECT * FROM events WHERE session_id=? AND id>? ORDER BY id LIMIT ?`)
+    .all(sessionId, afterId, limit);
+}
