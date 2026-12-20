@@ -191,19 +191,32 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   so you watch what a run is spending and hit Stop when you've seen enough.
 - **Kill switch.** Stop aborts the session and reaps child processes. (The container
   runs `tini` as PID 1 for reaping.)
+- **Login in front.** A single admin login (user + password, password from the
+  environment or generated and logged) gates the whole UI and API — the tool drives
+  real scanners, so it should never be open on a shared network. The session is an
+  in-memory token in an HttpOnly cookie.
 - **Secrets.** Context creds/cards/logins live in a per-session **vault**; tools inject
   them by handle at exec time (e.g. the agent says `--role alice`, we substitute the
   real cookie), so raw secrets stay out of the prompt where we can. Caveat stated
   plainly: anything the model must *reason about* can reach the gateway — use **test
-  cards and throwaway creds**. The model API key itself never enters the database or
-  the browser; it lives only in the server environment.
+  cards and throwaway creds**. The model **API key** is stored server-side only — in a
+  profile's secret row (keyed to the profile) or the environment — and is verified
+  against the live endpoint before use; it is **never serialized to the browser** (the
+  API reports only whether a key is set), and a profile proves its key works before it
+  is saved.
 
 ## 9. UI
 
+One forced dark theme (no half-following the OS), with every surface drawn from one
+palette so nothing comes out light-on-light.
+
+- **Login** — a single admin sign-in gates everything; the SPA shows it whenever the API
+  answers 401.
 - **Sessions list** — each with status, live cost, Stop. Several at once.
-- **New session** — the config form: profile picker, title, goal, type, scope,
-  model endpoint, and optional extra MCP servers for the run.
-- **Profiles** — saved model + type + MCP presets, picked when you start a session.
+- **New session** — the config form: profile picker, title, goal, type, scope, context
+  (creds/logins), model endpoint, and optional extra MCP servers for the run.
+- **Profiles** — saved provider + endpoint + key + model, each verified against the live
+  endpoint on save (shows key-set / verified); picked when you start a session.
 - **Session view** — the core screen:
   - header: title, scope chips, the live `cost · tokens · steps` meter, Start/Stop.
   - **Hypotheses** — one list of panels, each with a status and a confidence meter;

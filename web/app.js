@@ -2,8 +2,10 @@
 // page at a time with a total count, so the DOM never holds more than ~50 rows and
 // the page stays quick whether a session has 10 endpoints or 10,000.
 
+let authed = false;
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
+  if (r.status === 401) { authed = false; showLogin(); throw new Error("auth required"); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 };
@@ -15,9 +17,53 @@ const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); 
 
 api("/api/version").then((v) => (document.getElementById("version").textContent = v.version)).catch(() => {});
 
+// ---------------- auth ----------------
+function setNav(on) {
+  const end = document.getElementById("nav-end");
+  if (!end) return;
+  end.innerHTML = on ? `
+    <a class="navbar-item" href="#/profiles">Profiles</a>
+    <div class="navbar-item"><a class="button is-small is-link" href="#/new">New session</a></div>
+    <div class="navbar-item"><a class="button is-small is-light" id="nav-logout">Log out</a></div>` : "";
+  const lo = document.getElementById("nav-logout");
+  if (lo) lo.onclick = async () => { try { await fetch("/api/logout", { method: "POST" }); } catch {} authed = false; showLogin(); };
+}
+function showLogin(msg) {
+  if (sse) { sse.close(); sse = null; }
+  setNav(false);
+  view.innerHTML = `
+  <div class="form-page" style="max-width:380px;margin-top:7vh">
+    <h1 class="title is-4 has-text-centered">operator</h1>
+    <p class="muted has-text-centered mb-4">Sign in to continue.</p>
+    <div class="box">
+      <div class="field"><label class="label">User</label>
+        <input class="input" id="l-user" value="admin" autocomplete="username"></div>
+      <div class="field"><label class="label">Password</label>
+        <input class="input" id="l-pass" type="password" autocomplete="current-password" placeholder="••••••••"></div>
+      <button class="button is-link is-fullwidth mt-2" id="l-go">Sign in</button>
+      <p class="note-err mt-3 has-text-centered" id="l-err">${msg ? esc(msg) : ""}</p>
+    </div>
+  </div>`;
+  const submit = async () => {
+    const err = document.getElementById("l-err"); err.textContent = "";
+    try {
+      const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user: val("l-user"), password: document.getElementById("l-pass").value }) });
+      if (!r.ok) { err.textContent = (await r.json().catch(() => ({}))).error || "login failed"; return; }
+      authed = true; setNav(true); location.hash = "#/"; route();
+    } catch (e) { err.textContent = e.message; }
+  };
+  document.getElementById("l-go").onclick = submit;
+  document.getElementById("l-pass").onkeydown = (e) => { if (e.key === "Enter") submit(); };
+}
+
 // ---------------- router ----------------
-window.addEventListener("hashchange", route);
-window.addEventListener("DOMContentLoaded", route);
+window.addEventListener("hashchange", () => { if (authed) route(); });
+window.addEventListener("DOMContentLoaded", boot);
+async function boot() {
+  try { await api("/api/me"); authed = true; setNav(true); route(); }
+  catch { /* 401 already showed the login screen */ }
+}
 function route() {
   const h = location.hash.slice(1) || "/";
   if (h === "/" || h === "") return listSessions();
@@ -77,13 +123,15 @@ async function newSession() {
     </div>
     <div class="field"><label class="label">Scope <span class="muted">(one per line — a domain covers all its subdomains)</span></label>
       <textarea class="textarea mono" id="f-scope" rows="4" placeholder="example.com&#10;api.example.com&#10;10.0.0.0/24"></textarea></div>
+    <div class="field"><label class="label">Context <span class="muted">(optional — creds, test cards, logins, notes the agent may use)</span></label>
+      <textarea class="textarea" id="f-context" rows="3" placeholder="alice@example.com / Passw0rd!  (standard user)&#10;test card 4111 1111 1111 1111"></textarea></div>
     <hr>
-    <p class="label">Model <span class="muted">(any OpenAI-compatible endpoint)</span></p>
+    <p class="label">Model <span class="muted">(prefilled from the profile — override if you like)</span></p>
     <div class="field is-grouped">
       <div class="control is-expanded"><input class="input" id="f-base" placeholder="https://api.deepseek.com/v1"></div>
       <div class="control is-expanded"><input class="input mono" id="f-model" placeholder="deepseek-chat"></div>
     </div>
-    <p class="help">The API key is set in the environment (OPERATOR_PROVIDER_KEY), never stored here or sent to the browser.</p>
+    <p class="help">The key comes from the chosen profile. With no profile, operator falls back to <span class="mono">OPERATOR_PROVIDER_KEY</span>. Keys are never shown in the browser.</p>
     <hr>
     <p class="label">Extra MCP servers <span class="muted">(optional — give the agent more tools for this run)</span></p>
     <div id="f-mcp" class="mcp-editor"></div>
@@ -107,6 +155,8 @@ async function newSession() {
       const body = {
         title: val("f-title"), goalText: val("f-goal"), goalKind: val("f-kind"),
         scope: val("f-scope").split("\n").map((x) => x.trim()).filter(Boolean),
+        profileId: val("f-profile") || undefined,
+        context: document.getElementById("f-context").value,
         baseUrl: val("f-base"), model: val("f-model"),
         mcp: mcp.get(),
       };
@@ -159,62 +209,119 @@ function mcpEditor(mountId) {
 }
 
 // ---------------- profiles: preconfigure once, pick at session start ----------------
+// A profile is a provider endpoint + key + model. Picking a provider type prefills the
+// URL. The key is verified against the live endpoint before the profile is saved, and
+// is stored server-side only (the list reports has_key, never the value).
+const PROVIDERS = [
+  { id: "custom",   label: "OpenAI-compatible (custom)", base: "",                                                  model: "" },
+  { id: "deepseek", label: "DeepSeek",                   base: "https://api.deepseek.com/v1",                       model: "deepseek-chat" },
+  { id: "qwen",     label: "Qwen · DashScope",           base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-max" },
+  { id: "glm",      label: "GLM · Zhipu",                base: "https://open.bigmodel.cn/api/paas/v4",              model: "glm-4" },
+  { id: "kimi",     label: "Kimi · Moonshot",            base: "https://api.moonshot.cn/v1",                        model: "moonshot-v1-8k" },
+];
 async function profilesView() {
   const rows = await api("/api/profiles").catch(() => []);
   view.innerHTML = `
   <div class="is-flex is-justify-content-space-between is-align-items-center">
     <h1 class="title is-4 mb-0">Profiles</h1><a href="#/new" class="muted">new session →</a>
   </div>
-  <p class="muted mt-1 mb-4">A profile is a saved model + type + MCP servers. Set one up here and picking it when you start a session fills the rest in.</p>
+  <p class="muted mt-1 mb-4">A profile is a provider endpoint, an API key and a model, saved once and verified against the live endpoint. Pick it when you start a session — it fills in the model and brings its key, which never leaves the server.</p>
   <div class="columns">
-    <div class="column is-7">
-      <div id="prof-list"></div>
-    </div>
-    <div class="column is-5">
+    <div class="column is-6"><div id="prof-list"></div></div>
+    <div class="column is-6">
       <div class="box">
         <p class="label">New profile</p>
-        <div class="field"><input class="input" id="p-name" placeholder="name (e.g. DeepSeek · cheap)"></div>
-        <div class="field"><input class="input" id="p-base" placeholder="https://api.deepseek.com/v1"></div>
-        <div class="field"><input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
-        <div class="field"><div class="select is-fullwidth"><select id="p-kind">
-          <option value="bugbounty">bug bounty</option><option value="ctf">CTF</option></select></div></div>
+        <div class="field"><label class="label is-small">Name</label>
+          <input class="input" id="p-name" placeholder="DeepSeek · cheap"></div>
+        <div class="field"><label class="label is-small">Type</label>
+          <div class="select is-fullwidth"><select id="p-type">
+            ${PROVIDERS.map((pv) => `<option value="${pv.id}">${esc(pv.label)}</option>`).join("")}
+          </select></div></div>
+        <div class="field"><label class="label is-small">URL <span class="muted">(OpenAI-compatible base)</span></label>
+          <input class="input mono" id="p-base" placeholder="https://api.deepseek.com/v1"></div>
+        <div class="field"><label class="label is-small">API key</label>
+          <input class="input mono" id="p-key" type="password" placeholder="sk-…" autocomplete="off"></div>
+        <div class="field"><label class="label is-small">Model</label>
+          <input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
         <p class="label is-small mt-2">MCP servers <span class="muted">(optional)</span></p>
         <div id="p-mcp" class="mcp-editor"></div>
-        <button class="button is-link is-small mt-3" id="p-save">Save profile</button>
-        <span class="note-err ml-2" id="p-err"></span>
+        <div class="field is-grouped mt-3">
+          <p class="control"><button class="button is-light is-small" id="p-test">Test connection</button></p>
+          <p class="control"><button class="button is-link is-small" id="p-save">Verify &amp; save</button></p>
+        </div>
+        <p class="note-busy" id="p-note"></p>
       </div>
     </div>
   </div>`;
   const list = document.getElementById("prof-list");
   const mcp = mcpEditor("p-mcp");
+  const note = document.getElementById("p-note");
+  const typeSel = document.getElementById("p-type");
+  const setNote = (cls, msg) => { note.className = cls; note.textContent = msg; };
+  typeSel.onchange = () => {
+    const pv = PROVIDERS.find((x) => x.id === typeSel.value); if (!pv) return;
+    document.getElementById("p-base").value = pv.base;
+    document.getElementById("p-model").value = pv.model;
+  };
   const paint = (rows) => {
     list.innerHTML = rows.length ? rows.map((p) => {
       const servers = JSON.parse(p.mcp_json || "[]");
-      const mcpNote = servers.length ? ` · ${servers.length} MCP` : "";
+      const bits = [esc(p.provider_type || "custom"), esc(p.model) || "<span class='muted'>no model</span>"];
+      if (servers.length) bits.push(`${servers.length} MCP`);
+      const badges = `${p.has_key ? `<span class="tag st-proposed">key set</span>` : `<span class="tag st-abandoned">no key</span>`} `
+        + `${p.verified_at ? `<span class="tag st-confirmed">✓ verified</span>` : `<span class="tag st-testing">unverified</span>`}`;
       return `<div class="hpanel"><div class="hpanel-head" style="cursor:default">
         <div class="hp-main"><div class="hp-title">${esc(p.name)}</div>
-          <div class="hp-peek">${esc(p.model) || "<span class='muted'>no model set</span>"} · ${esc(p.goal_kind)}${mcpNote}</div>
-          <div class="hp-peek mono">${esc(p.base_url) || "<span class='muted'>no endpoint</span>"}</div></div>
-        <button class="button is-small is-light del" data-id="${p.id}">Delete</button></div></div>`;
+          <div class="hp-peek">${bits.join(" · ")}</div>
+          <div class="hp-peek mono">${esc(p.base_url) || "<span class='muted'>no endpoint</span>"}</div>
+          <div class="mt-2">${badges}</div></div>
+        <div class="is-flex" style="gap:.35rem">
+          <button class="button is-small is-light retest" data-id="${p.id}" data-base="${esc(p.base_url)}" data-model="${esc(p.model)}" title="re-test with the stored key"${p.has_key ? "" : " disabled"}>Test</button>
+          <button class="button is-small is-light del" data-id="${p.id}">Delete</button></div>
+        </div></div>`;
     }).join("") : `<p class="muted">No profiles yet.</p>`;
     list.querySelectorAll(".del").forEach((btn) => (btn.onclick = async () => {
       await api(`/api/profiles/${btn.dataset.id}`, { method: "DELETE" });
       paint(await api("/api/profiles"));
     }));
+    list.querySelectorAll(".retest").forEach((btn) => (btn.onclick = async () => {
+      btn.classList.add("is-loading"); setNote("note-busy", "testing stored key…");
+      try {
+        const r = await api("/api/profiles/verify", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ profileId: btn.dataset.id, baseUrl: btn.dataset.base, model: btn.dataset.model }) });
+        setNote(r.ok ? "note-ok" : "note-err", r.ok ? `works — ${r.detail || "reached the model"}` : `failed — ${r.error}`);
+      } catch (e) { setNote("note-err", e.message); }
+      btn.classList.remove("is-loading");
+    }));
   };
   paint(rows);
-  document.getElementById("p-save").onclick = async () => {
+
+  const formVals = () => ({
+    name: val("p-name"), providerType: typeSel.value, baseUrl: val("p-base"),
+    apiKey: document.getElementById("p-key").value.trim(), model: val("p-model"), mcp: mcp.get(),
+  });
+  document.getElementById("p-test").onclick = async () => {
+    const v = formVals(); const btn = document.getElementById("p-test");
+    btn.classList.add("is-loading"); setNote("note-busy", "testing…");
     try {
-      const body = {
-        name: val("p-name"), baseUrl: val("p-base"), model: val("p-model"), goalKind: val("p-kind"),
-        mcp: mcp.get(),
-      };
-      if (!body.name) throw new Error("name is required");
-      await api("/api/profiles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      ["p-name", "p-base", "p-model"].forEach((id) => (document.getElementById(id).value = ""));
-      mcp.set([]);
+      const r = await api("/api/profiles/verify", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: v.baseUrl, apiKey: v.apiKey, model: v.model }) });
+      setNote(r.ok ? "note-ok" : "note-err", r.ok ? `works — ${r.detail || "reached the model"}` : `failed — ${r.error}`);
+    } catch (e) { setNote("note-err", e.message); }
+    btn.classList.remove("is-loading");
+  };
+  document.getElementById("p-save").onclick = async () => {
+    const v = formVals(); const btn = document.getElementById("p-save");
+    if (!v.name) return setNote("note-err", "name is required");
+    btn.classList.add("is-loading"); setNote("note-busy", v.apiKey ? "verifying & saving…" : "saving…");
+    try {
+      await api("/api/profiles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(v) });
+      ["p-name", "p-base", "p-key", "p-model"].forEach((id) => (document.getElementById(id).value = ""));
+      typeSel.value = "custom"; mcp.set([]);
+      setNote("note-ok", "saved" + (v.apiKey ? " & verified" : ""));
       paint(await api("/api/profiles"));
-    } catch (e) { document.getElementById("p-err").textContent = e.message; }
+    } catch (e) { setNote("note-err", e.message); }
+    btn.classList.remove("is-loading");
   };
 }
 

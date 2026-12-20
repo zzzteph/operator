@@ -2,15 +2,16 @@
 
 Everything you can set, in one place. Three layers:
 
-1. **Environment** — where the server stores data and finds the model key. Set once
-   on the container.
-2. **Per session** — the target, the model, and any extra tools. Set in
+1. **Environment** — the login password, where the server stores data, and a fallback
+   model key. Set once on the container.
+2. **Per session** — the target, the model, the context, and any extra tools. Set in
    the New session form (or the API) each time you start a run.
-3. **Profiles** — save a model + tools once, pick it when you start a
-   session so you don't retype it.
+3. **Profiles** — save a provider endpoint + key + model once, verified, then pick it
+   when you start a session so you don't retype it.
 
-The model API key is the only secret, and it never lives in the database or reaches
-the browser. It stays in the environment.
+API keys are the only secrets. A key is stored server-side — in a profile (encrypted
+at rest is on you; it lives in the SQLite DB) or in the environment — and is **never
+sent to the browser**: the API only ever reports whether a key is set, not its value.
 
 ---
 
@@ -18,11 +19,13 @@ the browser. It stays in the environment.
 
 | Variable | Default | What it does |
 |---|---|---|
+| `OPERATOR_USER` | `admin` | Login username. |
+| `OPERATOR_PASSWORD` | _(generated)_ | Login password. If unset, a random one is generated and printed to the container logs at startup — set this to choose your own and keep it stable across restarts. |
 | `PORT` | `8080` | Port the web UI and API listen on. |
 | `OPERATOR_DB` | `./operator.db` | SQLite file. Everything — sessions, hypotheses, findings, endpoints, events — lives here. In the container it's `/data/operator.db`. |
 | `OPERATOR_WORK` | `/tmp/operator` | Parent folder for per-session working directories (one per run, where the agent's `opencode.jsonc` is written). In the container it's `/data/work`. |
-| `OPERATOR_PROVIDER_KEY` | — | API key for the model provider. Used for every session unless a per-session key is set. |
-| `OPERATOR_KEY_<sessionId>` | — | Overrides `OPERATOR_PROVIDER_KEY` for one session. Useful if different runs use different accounts. |
+| `OPERATOR_PROVIDER_KEY` | — | Fallback API key, used when the session's profile has no key of its own. |
+| `OPERATOR_KEY_<sessionId>` | — | Overrides the fallback for one session. Useful if different runs use different accounts. |
 | `DATA_DIR` | `/data` | Base data dir in the container (logs are written under it). |
 | `CHROMIUM_PATH` | `/usr/bin/chromium-browser` | Where the agent's headless Chromium lives (set in the image). |
 
@@ -32,10 +35,32 @@ Activity tab.
 
 ```bash
 docker run -d -p 8080:8080 \
+  -e OPERATOR_PASSWORD=choose-a-strong-one \
   -e OPERATOR_PROVIDER_KEY=sk-... \
   -v operator-data:/data \
   ghcr.io/zzzteph/operator:latest
 ```
+
+---
+
+## Authentication
+
+operator drives real scanners at real targets, so the UI sits behind a single admin
+login. One user (`OPERATOR_USER`, default `admin`) and a password (`OPERATOR_PASSWORD`).
+If you don't set a password, operator generates one and prints it to the container
+logs on startup, so it's never left open:
+
+```
+┌─ operator login ───────────────────────────────────────────
+│  user: admin
+│  password (generated): 7Qk3-x9fRa2P
+│  set OPERATOR_PASSWORD to choose your own and keep it stable
+└────────────────────────────────────────────────────────────
+```
+
+The session is a cookie-held token, kept in memory — restart the server and everyone
+re-logs in. There's no Secure flag, so run it behind HTTPS (or on localhost) if it's
+reachable from anywhere you don't trust.
 
 ---
 
@@ -49,7 +74,9 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 | **Goal** | `Find and chain vulns on the in-scope apps.` | Goes into the agent's briefing verbatim. |
 | **Type** | `bugbounty` or `ctf` | `ctf` turns the optional network backstop off by default. |
 | **Scope** | one entry per line | The agent's hard boundary — see below. |
-| **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. |
+| **Context** | creds, test cards, logins, notes | Optional. Handed to the agent in its briefing so it can reach deeper (authenticated flows, payment paths). Use throwaway/test credentials. |
+| **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers. Pick one, or fill the model fields by hand. |
+| **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Prefilled from the profile; override if you like. |
 | **Model id** | `deepseek-chat` | The model name that endpoint serves. |
 | **MCP servers** | optional | Extra tools for this run — see below. |
 
@@ -77,21 +104,33 @@ than guessing a cap up front.)
 
 ### The model key
 
-You never type it in the UI. Set `OPERATOR_PROVIDER_KEY` on the container (or
-`OPERATOR_KEY_<sessionId>` for one run). The form only takes the endpoint and model id.
+The key comes from the **profile** you pick — it's stored server-side when you save the
+profile (verified against the live endpoint first) and copied onto the session at start.
+With no profile, operator falls back to `OPERATOR_PROVIDER_KEY` (or
+`OPERATOR_KEY_<sessionId>`). Either way the key is used server-side only and never sent
+to the browser. Right before a run starts, the key/endpoint/model are tested once more,
+so a revoked key fails fast with a clear message instead of a cryptic mid-run error.
 
 ---
 
 ## Profiles
 
-A profile is a saved **model endpoint + model id + type + MCP servers**. Set one up on
-the Profiles page; then on New session you pick it and every field fills in (still
-editable). Nothing secret is stored — just the shape of the run.
+A profile is a saved **provider type + endpoint URL + API key + model** (plus optional
+MCP servers). Set one up on the Profiles page; pick it on New session and the endpoint,
+model and key come with it (the model fields stay editable, the key stays on the server).
+
+- **Type** picks a provider preset (DeepSeek, Qwen, GLM, Kimi, or OpenAI-compatible
+  custom) and prefills the endpoint URL.
+- **API key** (код) is verified against the live endpoint when you save — a bad key is
+  refused, so a saved profile is a working one. The saved profile shows **key set** and
+  **✓ verified**; **Test** re-checks the stored key any time.
+- The key lives in a server-side secrets table, keyed to the profile — the profile list
+  reports only `has_key`, never the value.
 
 Good for the models you reach for often, e.g. one profile per provider:
 
-- `DeepSeek · cheap` → `https://api.deepseek.com/v1`, `deepseek-chat`
-- `Qwen · deep` → `https://dashscope.aliyun.com/compatible-mode/v1`, `qwen-max`
+- `DeepSeek · cheap` → DeepSeek, `deepseek-chat`
+- `Qwen · deep` → Qwen · DashScope, `qwen-max`
 
 ---
 
@@ -118,7 +157,7 @@ For each session, operator writes an `opencode.jsonc` into that session's workin
 directory. You don't edit it — it's built from the config above:
 
 - an **OpenAI-compatible provider** pointed at your endpoint, with the key injected
-  from the environment;
+  server-side from the session's profile (or the environment fallback);
 - the **recorder MCP** (how the agent's hypotheses, findings, chains, endpoints and
   screenshots get into the database), plus any **MCP servers you attached**;
 - **permissions**: the shell is allowed; **web search is denied** — a run is meant to

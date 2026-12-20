@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as store from "./store.ts";
 import * as log from "./log.ts";
+import { verifyProvider } from "./verify.ts";
 import type { ScopeEntry } from "./scope.ts";
 
 interface Running { host: any; abort: AbortController; }
@@ -24,7 +25,7 @@ const running = new Map<string, Running>();
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
 const DATA = new URL("../data/", import.meta.url).pathname;
 
-function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = []): string {
+function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = [], context = ""): string {
   const lines = scope.map((e) => `  - ${e.value} (${e.kind})`).join("\n");
   const inScopeHint = scope.some((e) => e.kind === "domain")
     ? "A domain in scope means that domain and every subdomain and path under it — nothing else."
@@ -32,9 +33,13 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
   const mcpHint = mcpNames.length
     ? `\nExtra MCP tool servers are attached to this run for you to use: ${mcpNames.join(", ")}.\n`
     : "";
+  const ctx = context.trim()
+    ? `\nCONTEXT you have been given (credentials, test cards, logins, notes) — use these to reach deeper:\n${context.trim()}\n`
+    : "";
   return [
     `You are an authorized penetration tester. This engagement is fully authorized by the asset owner.`,
     `Goal (${s.goal_kind}): ${s.goal_text}`,
+    ctx,
     ``,
     `STRICT SCOPE — touch nothing outside this list:`,
     lines || "  (none — stop and ask)",
@@ -62,11 +67,18 @@ export async function start(id: string): Promise<void> {
   if (running.has(id)) return;
   const s = store.getSession(id);
   if (!s) throw new Error("no such session");
-  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; mcp?: McpServer[] };
+  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; context?: string; mcp?: McpServer[] };
   if (!cfg.model || !cfg.baseUrl) throw new Error("no model/provider configured");
 
-  const apiKey = process.env[`OPERATOR_KEY_${id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
-  if (!apiKey) throw new Error("no provider API key (set OPERATOR_PROVIDER_KEY)");
+  // Key order: the session's own secret (copied from its profile), then per-session
+  // env override, then the global env key.
+  const apiKey = store.getSecret(id) || process.env[`OPERATOR_KEY_${id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
+  if (!apiKey) throw new Error("no provider API key — pick a profile with a key, or set OPERATOR_PROVIDER_KEY");
+
+  // Verify the key/endpoint/model right before launch, so a revoked key fails fast
+  // with a clear message instead of a cryptic error mid-run.
+  const v = await verifyProvider({ baseUrl: cfg.baseUrl, apiKey, model: cfg.model, timeoutMs: 20000 });
+  if (!v.ok) throw new Error(`model check failed — ${v.error}`);
 
   const scope = JSON.parse(s.scope_json) as ScopeEntry[];
   const workspace = join(process.env.OPERATOR_WORK || "/tmp/operator", id);
@@ -149,7 +161,7 @@ export async function start(id: string): Promise<void> {
   })();
 
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
-  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, (cfg.mcp ?? []).map((m) => m.name)) }, { signal: abort.signal })
+  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, (cfg.mcp ?? []).map((m) => m.name), cfg.context ?? "") }, { signal: abort.signal })
     .catch((err: any) => store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }));
 }
 

@@ -61,6 +61,11 @@ function migrate(d: Database) {
     goal_kind TEXT NOT NULL DEFAULT 'bugbounty',
     created_at INTEGER NOT NULL
   );
+  -- API keys and other per-ref secrets. A ref is a profile id or a session id. These
+  -- never leave the server: no read endpoint returns a value, only whether one is set.
+  CREATE TABLE IF NOT EXISTS secrets (
+    ref TEXT PRIMARY KEY, value TEXT NOT NULL, created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     hypothesis_id TEXT, severity TEXT NOT NULL, detail TEXT NOT NULL,
@@ -94,7 +99,24 @@ function migrate(d: Database) {
   // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'"); } catch { /* already present */ }
+  try { d.exec("ALTER TABLE profiles ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'custom'"); } catch { /* already present */ }
+  try { d.exec("ALTER TABLE profiles ADD COLUMN verified_at INTEGER"); } catch { /* already present */ }
 }
+
+// ---- secrets: server-only. value is never serialized to the browser. ----
+export function setSecret(ref: string, value: string) {
+  if (!value) return deleteSecret(ref);
+  open().query(`INSERT INTO secrets (ref,value,created_at) VALUES (?,?,?)
+                ON CONFLICT(ref) DO UPDATE SET value=excluded.value`).run(ref, value, now());
+}
+export function getSecret(ref: string): string | null {
+  const r = open().query(`SELECT value FROM secrets WHERE ref=?`).get(ref) as { value: string } | null;
+  return r?.value ?? null;
+}
+export function hasSecret(ref: string): boolean {
+  return !!open().query(`SELECT 1 FROM secrets WHERE ref=?`).get(ref);
+}
+export function deleteSecret(ref: string) { open().query(`DELETE FROM secrets WHERE ref=?`).run(ref); }
 
 const now = () => Date.now();
 export const uid = (p: string) => `${p}_${now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -154,25 +176,35 @@ export function updateHypothesis(id: string, status?: HypothesisStatus, evidence
     .run(status ?? null, confidence ?? null, JSON.stringify(ev), now(), id);
 }
 
-// ---- profiles: preconfigured model/gateway/type + MCP, chosen when starting a session ----
+// ---- profiles: preconfigured provider/model + key + MCP, chosen when starting a session.
+// The API key is stored as a secret (secrets table), never on the profile row, so it
+// never reaches the browser. ----
 export interface ProfileRow {
-  id: string; name: string; model: string; provider_id: string; base_url: string;
-  goal_kind: string; mcp_json: string; created_at: number;
+  id: string; name: string; model: string; provider_id: string; provider_type: string;
+  base_url: string; goal_kind: string; mcp_json: string; verified_at: number | null; created_at: number;
 }
 export function listProfiles(): ProfileRow[] {
   return open().query(`SELECT * FROM profiles ORDER BY name`).all() as ProfileRow[];
 }
+export function getProfile(id: string): ProfileRow | null {
+  return open().query(`SELECT * FROM profiles WHERE id=?`).get(id) as ProfileRow | null;
+}
 export function createProfile(p: {
-  name: string; model: string; providerID?: string; baseUrl: string; goalKind?: string; mcp?: unknown;
+  name: string; model: string; providerID?: string; providerType?: string; baseUrl: string;
+  goalKind?: string; mcp?: unknown; apiKey?: string; verifiedAt?: number | null;
 }): string {
   const id = uid("prof");
-  open().query(`INSERT INTO profiles (id,name,model,provider_id,base_url,goal_kind,mcp_json,created_at)
-                VALUES (?,?,?,?,?,?,?,?)`)
-    .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.baseUrl, p.goalKind ?? "bugbounty",
-         JSON.stringify(p.mcp ?? []), now());
+  open().query(`INSERT INTO profiles (id,name,model,provider_id,provider_type,base_url,goal_kind,mcp_json,verified_at,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.providerType ?? "custom", p.baseUrl,
+         p.goalKind ?? "bugbounty", JSON.stringify(p.mcp ?? []), p.verifiedAt ?? null, now());
+  if (p.apiKey) setSecret(id, p.apiKey);
   return id;
 }
-export function deleteProfile(id: string) { open().query(`DELETE FROM profiles WHERE id=?`).run(id); }
+export function deleteProfile(id: string) {
+  open().query(`DELETE FROM profiles WHERE id=?`).run(id);
+  deleteSecret(id);
+}
 export function recordFinding(f: {
   sessionId: string; hypothesisId?: string; severity: Severity; detail: string; request?: string; response?: string;
 }): string {

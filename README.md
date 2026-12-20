@@ -16,17 +16,19 @@ a CTF.
 
 ```sh
 docker run -d --name operator -p 8080:8080 -v operator-data:/data \
-  -e OPERATOR_PROVIDER_KEY=your-api-key \
+  -e OPERATOR_PASSWORD=choose-a-strong-one \
   ghcr.io/zzzteph/operator:latest
 ```
 
-Open http://localhost:8080.
+Open http://localhost:8080 and sign in as `admin`. If you skip `OPERATOR_PASSWORD`,
+operator generates one and prints it to the logs (`docker logs operator`) so it's never
+left open.
 
 ## Point it at a model
 
-operator talks to any OpenAI-compatible endpoint, so most hosted models work. You set the base
-URL and the model name when you create a session; the API key lives in the server environment as
-`OPERATOR_PROVIDER_KEY`. A few examples:
+operator talks to any OpenAI-compatible endpoint, so most hosted models work. Save a **profile**
+— a provider, its endpoint, your API key and a model — and operator verifies the key against the
+live endpoint before it keeps it. A few presets fill the endpoint for you:
 
 | Provider  | Base URL                                            | Model name      |
 | --------- | --------------------------------------------------- | --------------- |
@@ -35,16 +37,19 @@ URL and the model name when you create a session; the API key lives in the serve
 | GLM       | `https://open.bigmodel.cn/api/paas/v4`              | `glm-4`         |
 | Kimi      | `https://api.moonshot.cn/v1`                        | `moonshot-v1-8k`|
 
-The key stays on the server. It is never written to the database and never sent to the browser.
-If an endpoint does not report a dollar cost, the session meter shows tokens instead.
+The key stays on the server — stored keyed to the profile, used only server-side, never sent to
+the browser. (With no profile, operator falls back to an `OPERATOR_PROVIDER_KEY` from the
+environment.) If an endpoint does not report a dollar cost, the session meter shows tokens instead.
 
 ## A session
 
 1. **New session.** A title and a goal in plain words — "find and chain vulns on the in-scope apps".
-   Pick a saved profile and the model fills in for you.
+   Pick a saved profile and the model and key come with it.
 2. **Scope,** one entry per line. A domain covers all of its subdomains; hosts, URLs and CIDRs
    work too. The agent stays inside it, and you can change it while it runs.
-3. **CTF or bug bounty,** then **Start.**
+3. **Context** (optional) — creds, test cards, logins the agent may use to reach deeper. Use
+   throwaway ones.
+4. **CTF or bug bounty,** then **Start.**
 
 From there the hypotheses fill in on their own — one list of panels, each with a status and a
 confidence meter. Click one to read its reasoning and evidence in place; nothing opens in a
@@ -62,10 +67,12 @@ their panel instead of breaking the layout.
 
 ## Profiles and extra tools
 
-Save the setups you use as **profiles** — a model endpoint, a type, and any MCP servers — and
-pick one when you start a session instead of retyping it. **MCP servers**, local (a command) or
-remote (a URL), hand the agent more tools; attach them to a saved profile or to a one-off run.
-Full list of knobs is in [docs/CONFIG.md](docs/CONFIG.md).
+Save the setups you use as **profiles** — a provider, its endpoint, an API key and a model —
+and pick one when you start a session instead of retyping it. operator verifies the key against
+the live endpoint before saving, so a saved profile is a working one; the saved profile shows
+**key set** and **✓ verified**. You can also attach **MCP servers**, local (a command) or remote
+(a URL), to hand the agent more tools — on a saved profile or a one-off run. Full list of knobs
+is in [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Stop and cost
 

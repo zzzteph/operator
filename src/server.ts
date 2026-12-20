@@ -7,7 +7,9 @@
  */
 import * as store from "./store.ts";
 import * as log from "./log.ts";
+import * as auth from "./auth.ts";
 import { parseScope } from "./scope.ts";
+import { verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
 
 const DIR = new URL("../web/", import.meta.url).pathname;
@@ -67,29 +69,70 @@ const server = Bun.serve({
     const u = new URL(req.url);
     const p = u.pathname;
 
-    // ---- static UI ----
+    // ---- static UI (the app shell carries no data; everything sensitive is behind
+    // the gated API below, and the SPA shows a login screen when the API says 401) ----
     if (req.method === "GET" && !p.startsWith("/api/")) {
       if (p === "/") return serveStatic("index.html");
       return serveStatic(p);
     }
 
-    // ---- API ----
+    // ---- auth gate: only login + version are open; every other API needs a session ----
     try {
+      if (p === "/api/login" && req.method === "POST") {
+        const b = await req.json().catch(() => ({})) as any;
+        if (!auth.check(String(b.user ?? ""), String(b.password ?? "")))
+          return bad("wrong username or password", 401);
+        const tok = auth.issueToken();
+        return new Response(JSON.stringify({ ok: true, user: auth.username }), {
+          status: 200, headers: { "content-type": "application/json", "set-cookie": auth.setCookie(tok) },
+        });
+      }
       if (p === "/api/version") return json({ version: VERSION });
+
+      if (!auth.isAuthed(req)) return bad("auth required", 401);
+
+      if (p === "/api/me" && req.method === "GET") return json({ user: auth.username });
+      if (p === "/api/logout" && req.method === "POST") {
+        const tok = auth.tokenOf(req); if (tok) auth.revoke(tok);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200, headers: { "content-type": "application/json", "set-cookie": auth.clearCookie() },
+        });
+      }
 
       if (p === "/api/sessions" && req.method === "GET") return json(store.listSessions());
 
-      // ---- profiles: preconfigured model/gateway/type + MCP ----
-      if (p === "/api/profiles" && req.method === "GET") return json(store.listProfiles());
+      // ---- profiles: preconfigured provider/model + key + MCP ----
+      // The key lives in the secrets table, never on the row — list only reports whether
+      // one is set (has_key), so the browser never receives it.
+      if (p === "/api/profiles" && req.method === "GET") {
+        const rows = store.listProfiles().map((r) => ({ ...r, has_key: store.hasSecret(r.id) }));
+        return json(rows);
+      }
+      // Test an endpoint + key + model without saving anything. For an existing profile
+      // (profileId) with no key in the body, the stored key is used.
+      if (p === "/api/profiles/verify" && req.method === "POST") {
+        const b = await req.json().catch(() => ({})) as any;
+        const apiKey = b.apiKey || (b.profileId ? store.getSecret(String(b.profileId)) : "") || "";
+        const r = await verifyProvider({ baseUrl: String(b.baseUrl ?? ""), apiKey, model: String(b.model ?? "") });
+        return json(r);
+      }
       if (p === "/api/profiles" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;
         if (!b.name) return bad("profile name is required");
+        // When a key is given, the profile must prove it works before it is saved.
+        let verifiedAt: number | null = null;
+        if (b.apiKey) {
+          const r = await verifyProvider({ baseUrl: String(b.baseUrl ?? ""), apiKey: String(b.apiKey), model: String(b.model ?? "") });
+          if (!r.ok) return bad(`verification failed — ${r.error}`, 400);
+          verifiedAt = Date.now();
+        }
         const id = store.createProfile({
-          name: b.name, model: b.model ?? "", providerID: b.providerID ?? "operator-llm",
+          name: b.name, model: b.model ?? "", providerID: "operator-llm",
+          providerType: typeof b.providerType === "string" ? b.providerType : "custom",
           baseUrl: b.baseUrl ?? "", goalKind: b.goalKind ?? "bugbounty",
-          mcp: normalizeMcp(b.mcp),
+          mcp: normalizeMcp(b.mcp), apiKey: b.apiKey ? String(b.apiKey) : undefined, verifiedAt,
         });
-        return json({ id });
+        return json({ id, verified: verifiedAt != null });
       }
       const pm = p.match(/^\/api\/profiles\/([^/]+)$/);
       if (pm && req.method === "DELETE") { store.deleteProfile(pm[1]!); return json({ ok: true }); }
@@ -118,14 +161,22 @@ const server = Bun.serve({
         const b = await req.json().catch(() => ({})) as any;
         if (!b.title || !b.goalText) return bad("title and goalText are required");
         const scope = parseScope(b.scope ?? []);
+        // A profile supplies the endpoint, model, MCP and (via the secrets table) the
+        // key; the form may still override the endpoint/model. The key is never echoed.
+        const prof = b.profileId ? store.getProfile(String(b.profileId)) : null;
+        const baseUrl = (b.baseUrl ?? prof?.base_url ?? "").trim();
+        const model = (b.model ?? prof?.model ?? "").trim();
+        const mcp = b.mcp != null ? normalizeMcp(b.mcp) : (prof ? normalizeMcp(JSON.parse(prof.mcp_json || "[]")) : []);
+        const context = typeof b.context === "string" ? b.context.slice(0, 20000) : "";
         // config_json never stores the API key — only non-secret shape.
-        const config = { model: b.model ?? "", providerID: b.providerID ?? "openai-compatible",
-                         baseUrl: b.baseUrl ?? "", netGuard: b.netGuard ?? (b.goalKind !== "ctf"),
-                         mcp: normalizeMcp(b.mcp) };
+        const config = { model, providerID: "operator-llm", baseUrl, context,
+                         profileId: prof?.id ?? null, netGuard: b.netGuard ?? (b.goalKind !== "ctf"), mcp };
         const id = store.createSession({
           title: b.title, goalKind: b.goalKind === "ctf" ? "ctf" : "bugbounty",
           goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
         });
+        // Copy the profile's key onto the session so the run uses it (still server-side only).
+        if (prof) { const k = store.getSecret(prof.id); if (k) store.setSecret(id, k); }
         return json({ id });
       }
 
@@ -252,3 +303,4 @@ function seedDemo(id: string, n: number) {
 }
 
 console.log(`operator ${VERSION} — http://localhost:${server.port}`);
+auth.announce((s) => console.log(s));
