@@ -53,8 +53,9 @@ async function listSessions() {
 async function newSession() {
   const profiles = await api("/api/profiles").catch(() => []);
   view.innerHTML = `
+  <div class="form-page">
   <h1 class="title is-4">New session</h1>
-  <div class="box" style="max-width:720px">
+  <div class="box">
     <div class="field"><label class="label">Profile</label>
       <div class="is-flex" style="gap:.5rem;align-items:center">
         <div class="select is-fullwidth"><select id="f-profile">
@@ -89,7 +90,8 @@ async function newSession() {
     <p class="help">local runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); remote is an MCP URL. The recorder is always attached.</p>
     <div class="field mt-4"><button class="button is-link" id="f-go">Create</button>
       <a class="button is-light" href="#/">Cancel</a>
-      <span class="has-text-danger ml-2" id="f-err"></span></div>
+      <span class="note-err ml-2" id="f-err"></span></div>
+  </div>
   </div>`;
   const mcp = mcpEditor("f-mcp");
   document.getElementById("f-profile").onchange = (e) => {
@@ -179,7 +181,7 @@ async function profilesView() {
         <p class="label is-small mt-2">MCP servers <span class="muted">(optional)</span></p>
         <div id="p-mcp" class="mcp-editor"></div>
         <button class="button is-link is-small mt-3" id="p-save">Save profile</button>
-        <span class="has-text-danger ml-2" id="p-err"></span>
+        <span class="note-err ml-2" id="p-err"></span>
       </div>
     </div>
   </div>`;
@@ -294,9 +296,9 @@ function renderScope() {
   const scope = JSON.parse(cur.session.scope_json || "[]");
   let mcp = [];
   try { mcp = JSON.parse(cur.session.config_json || "{}").mcp || []; } catch {}
-  el.innerHTML = scope.map((e) => `<span class="tag is-light scope-chip" title="${esc(e.value)}">${esc(e.value)}</span>`).join(" ")
-    + ` <a class="tag is-link is-light clickable" id="edit-scope">edit</a>`
-    + mcp.map((m) => `<span class="tag is-info is-light scope-chip" title="${esc(m.type)} MCP">⚙ ${esc(m.name)}</span>`).join(" ");
+  el.innerHTML = scope.map((e) => `<span class="tag scope-chip" title="${esc(e.value)}">${esc(e.value)}</span>`).join(" ")
+    + ` <a class="tag edit-chip clickable" id="edit-scope">edit</a>`
+    + mcp.map((m) => `<span class="tag scope-chip mcp" title="${esc(m.type)} MCP">⚙ ${esc(m.name)}</span>`).join(" ");
   document.getElementById("edit-scope").onclick = async () => {
     const next = prompt("Scope (one per line):", scope.map((e) => e.value).join("\n"));
     if (next == null) return;

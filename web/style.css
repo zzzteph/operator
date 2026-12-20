@@ -1,88 +1,159 @@
-/* operator — small readability tweaks on top of Bulma. Dense, high-contrast, scannable. */
-:root { --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+/* operator — one consistent dark theme on top of Bulma.
+   The app forces data-theme="dark" (see index.html), so it never half-follows the
+   OS and leaves surfaces mismatched. We retune Bulma's dark scheme to a neutral
+   slate + blue accent, and every custom component below borrows Bulma's own
+   surface/border/text variables, so panels, tables and boxes always match. */
 
-body { background: #fafafa; }
+html[data-theme="dark"] {
+  /* retint the whole dark scheme: neutral slate surfaces, blue accent */
+  --bulma-scheme-h: 216;
+  --bulma-scheme-s: 16%;
+  --bulma-light-l: 90%;
+  --bulma-link-h: 213; --bulma-link-s: 90%; --bulma-link-l: 64%;
+  --bulma-primary-h: 213; --bulma-primary-s: 90%; --bulma-primary-l: 64%;
+  --bulma-info-h: 205; --bulma-info-s: 85%; --bulma-info-l: 60%;
+
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* tokens the custom components use (kept in step with Bulma's scheme) */
+  --bg: hsl(216, 20%, 7%);
+  --surface: var(--bulma-scheme-main);
+  --surface-2: var(--bulma-scheme-main-bis);
+  --surface-3: var(--bulma-scheme-main-ter);
+  --border: var(--bulma-border-weak);
+  --border-strong: var(--bulma-border);
+  --text: var(--bulma-text-strong);
+  --muted: var(--bulma-text-weak);
+  --accent: hsl(213, 90%, 64%);
+  --accent-soft: hsla(213, 90%, 64%, 0.14);
+}
+
+body { background: var(--bg); color: var(--text); }
+a { color: var(--accent); }
+
+/* Bulma leaves is-light buttons bright in dark mode — tone them to a dark surface
+   so secondary actions (Manage, Delete, + add) sit in the theme instead of glaring */
+.button.is-light {
+  background: var(--surface-3); border-color: var(--border); color: var(--text);
+}
+.button.is-light:hover { background: var(--border-strong); border-color: var(--border-strong); color: var(--text); }
+/* default (unmodified) buttons: match the surface too */
+.button:not([class*="is-"]) { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+.button:not([class*="is-"]):hover { border-color: var(--border-strong); color: var(--text); }
+
+.navbar#nav {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.navbar#nav .navbar-item,
+.navbar#nav .brand strong { color: var(--text); }
+.navbar#nav #version { background: var(--surface-3); color: var(--muted); }
+
 .mono, .url { font-family: var(--mono); font-size: 0.85rem; word-break: break-all; }
-.url { color: #363636; }
+.url { color: var(--text); }
+.muted { color: var(--muted); }
+.clickable { cursor: pointer; }
+
+/* a page-centered column for forms (new session, login) so they aren't dumped
+   against the left edge */
+.form-page { max-width: 680px; margin: 0 auto; }
+.form-page .box { background: var(--surface); }
+
+/* cards + panels share the Bulma box surface so nothing looks pasted on */
+.box { background: var(--surface); border: 1px solid var(--border); box-shadow: none; }
+.box.clickable:hover { border-color: var(--accent); }
 
 /* sticky session header so cost/stop stay in view while scrolling long lists */
-.session-head { position: sticky; top: 0; z-index: 20; background: #fff; border-bottom: 1px solid #ededed; }
+.session-head {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
 
 /* dense tables that stay legible at thousands of rows */
-.table td, .table th { padding: 0.35rem 0.6rem; vertical-align: middle; }
-/* long, unbroken details/URLs wrap inside the cell instead of stretching the table */
+.table { background: transparent; color: var(--text); }
+.table td, .table th { padding: 0.4rem 0.6rem; vertical-align: middle; border-color: var(--border); }
+.table th { color: var(--muted); }
 .table td { overflow-wrap: anywhere; word-break: break-word; }
-.table tbody tr:hover { background: #f5fbff; }
-.rows-wrap { max-height: 65vh; overflow: auto; border: 1px solid #ededed; border-radius: 6px; background: #fff; }
+.table tbody tr:hover td { background: var(--surface-2); }
+.rows-wrap {
+  max-height: 65vh; overflow: auto;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+}
 
-/* severity + status color keys, used as Bulma tags */
-.sev-critical { background:#feecf0; color:#cc0f35; }
-.sev-high     { background:#fff3e0; color:#b86a00; }
-.sev-medium   { background:#fffbeb; color:#946c00; }
-.sev-low      { background:#eef6ff; color:#1d72aa; }
-.sev-info     { background:#f0f0f0; color:#555; }
+/* severity + status color keys — translucent tints that read on dark surfaces */
+.tag.sev-critical { background: hsla(3,85%,62%,.16);  color:#ff7b72; }
+.tag.sev-high     { background: hsla(28,90%,55%,.16);  color:#f0883e; }
+.tag.sev-medium   { background: hsla(40,85%,55%,.16);  color:#e3b341; }
+.tag.sev-low      { background: hsla(212,90%,60%,.16); color:#79c0ff; }
+.tag.sev-info     { background: hsla(215,15%,60%,.16); color:#b1bac4; }
 
-.st-confirmed { background:#e8f8ef; color:#1a7f45; }
-.st-testing   { background:#fff8e6; color:#946c00; }
-.st-proposed  { background:#eef2f7; color:#4a5568; }
-.st-refuted   { background:#f3f3f3; color:#777; text-decoration: line-through; }
-.st-abandoned { background:#f3f3f3; color:#999; }
+.tag.st-confirmed { background: hsla(137,55%,45%,.18); color:#56d364; }
+.tag.st-testing   { background: hsla(40,85%,55%,.16);  color:#e3b341; }
+.tag.st-proposed  { background: hsla(212,90%,62%,.16); color:#79c0ff; }
+.tag.st-refuted   { background: hsla(215,15%,55%,.14); color:#8b949e; text-decoration: line-through; }
+.tag.st-abandoned { background: hsla(215,15%,50%,.12); color:#6e7681; }
+.tag.st-running   { background: hsla(137,55%,45%,.18); color:#56d364; }
+.tag.st-configuring, .tag.st-stopped { background: hsla(215,15%,60%,.16); color:#b1bac4; }
+.tag.st-done      { background: hsla(212,90%,62%,.16); color:#79c0ff; }
+.tag.st-error, .tag.st-killed { background: hsla(3,85%,62%,.16); color:#ff7b72; }
 
 /* hypothesis / chain panels — one list, each row expands in place (no popups) */
-.hpanel { background:#fff; border:1px solid #ededed; border-radius:6px; margin-bottom:0.5rem; overflow:hidden; }
-.hpanel:hover { border-color:#d6e4f5; }
-.hpanel.open { border-color:#b5d7ff; box-shadow:0 1px 4px rgba(50,115,220,0.08); }
-.hpanel-head { display:flex; align-items:center; gap:0.6rem; padding:0.6rem 0.8rem; cursor:pointer; }
-.hpanel-head:hover { background:#f7fbff; }
-.chev { color:#b5b5b5; transition: transform 0.12s ease; font-size:0.8rem; width:0.8rem; }
+.hpanel { background: var(--surface); border:1px solid var(--border); border-radius:8px; margin-bottom:0.5rem; overflow:hidden; }
+.hpanel:hover { border-color: var(--border-strong); }
+.hpanel.open { border-color: var(--accent); box-shadow: 0 1px 10px hsla(213,90%,40%,0.12); }
+.hpanel-head { display:flex; align-items:center; gap:0.6rem; padding:0.65rem 0.85rem; cursor:pointer; }
+.hpanel-head:hover { background: var(--surface-2); }
+.chev { color: var(--muted); transition: transform 0.12s ease; font-size:0.8rem; width:0.8rem; }
 .hpanel.open .chev { transform: rotate(90deg); }
 .hp-main { flex:1; min-width:0; }
 /* titles can be long and tokeny — wrap hard rather than push the meter off-screen,
    but never let a collapsed row grow past two lines */
-.hp-title { font-weight:600; font-size:0.95rem; overflow-wrap:anywhere;
+.hp-title { font-weight:600; font-size:0.95rem; color: var(--text); overflow-wrap:anywhere;
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .hpanel.open .hp-title { -webkit-line-clamp:unset; display:block; }
-.hp-peek { color:#8a8a8a; font-size:0.8rem; margin-top:0.1rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hp-peek { color: var(--muted); font-size:0.8rem; margin-top:0.1rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .hpanel.open .hp-peek { white-space:normal; overflow-wrap:anywhere; }
 /* an expanded panel scrolls inside itself, so a wall of rationale or 500 pieces of
    evidence can't push the rest of the page out of reach */
-.hpanel-body { display:none; padding:0.2rem 0.8rem 0.8rem 2.2rem; max-height:60vh; overflow:auto; }
+.hpanel-body { display:none; padding:0.3rem 0.85rem 0.85rem 2.2rem; max-height:60vh; overflow:auto; border-top:1px solid var(--border); }
 .hpanel.open .hpanel-body { display:block; }
-.hpanel-body p { overflow-wrap:anywhere; }
-.hp-label { font-weight:600; font-size:0.75rem; text-transform:uppercase; letter-spacing:0.03em; color:#7a7a7a; }
+.hpanel-body p { overflow-wrap:anywhere; color: var(--text); }
+.hp-label { font-weight:600; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.04em; color: var(--muted); }
 .ev { margin-top:0.25rem; max-height:22rem; overflow:auto; }
-.ev li, .steps li { margin:0.15rem 0 0.15rem 1.1rem; list-style: disc; overflow-wrap:anywhere; }
+.ev li, .steps li { margin:0.15rem 0 0.15rem 1.1rem; list-style: disc; overflow-wrap:anywhere; color: var(--text); }
 .steps li { list-style: decimal; }
 
 /* confidence meter */
 .conf { display:flex; align-items:center; gap:0.4rem; flex:0 0 auto; }
-.conf-track { width:64px; height:6px; border-radius:4px; background:#ededed; overflow:hidden; }
+.conf-track { width:64px; height:6px; border-radius:4px; background: var(--surface-3); overflow:hidden; }
 .conf-fill { height:100%; border-radius:4px; }
-.conf-num { font-size:0.72rem; font-variant-numeric: tabular-nums; color:#666; width:2.4rem; text-align:right; }
-.conf-hi  .conf-fill { background:#2bb673; } .conf-hi  .conf-num { color:#1a7f45; }
-.conf-mid .conf-fill { background:#e8a400; } .conf-mid .conf-num { color:#946c00; }
-.conf-lo  .conf-fill { background:#c0c0c0; }
+.conf-num { font-size:0.72rem; font-variant-numeric: tabular-nums; color: var(--muted); width:2.4rem; text-align:right; }
+.conf-hi  .conf-fill { background:#2ea043; } .conf-hi  .conf-num { color:#56d364; }
+.conf-mid .conf-fill { background:#d29922; } .conf-mid .conf-num { color:#e3b341; }
+.conf-lo  .conf-fill { background:#6e7681; }
 
 .facets .tag { cursor:pointer; margin:0 0.25rem 0.25rem 0; }
-.facets .tag.active { outline:2px solid #3273dc; }
+.facets .tag.active { outline:2px solid var(--accent); outline-offset:1px; }
 .st-chip { text-decoration:none; }
 
 /* sort controls */
 .sortbar { display:flex; align-items:center; gap:0.4rem; }
 .table th.sortable { cursor:pointer; user-select:none; white-space:nowrap; }
-.table th.sortable:hover { background:#f0f6ff; }
-.table th .arr { color:#b5b5b5; margin-left:0.3rem; font-size:0.8rem; }
-.table th.sorted { color:#3273dc; }
-.table th.sorted .arr { color:#3273dc; }
+.table th.sortable:hover { color: var(--text); }
+.table th .arr { color: var(--muted); margin-left:0.3rem; font-size:0.8rem; }
+.table th.sorted { color: var(--accent); }
+.table th.sorted .arr { color: var(--accent); }
 .pager { display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap; }
-.muted { color:#8a8a8a; }
-.cost { font-variant-numeric: tabular-nums; }
+.cost { font-variant-numeric: tabular-nums; color: var(--text); }
+
 /* a scope entry can be a long URL — keep the chip to one tidy line with an ellipsis */
-.scope-chip { font-family: var(--mono); font-size: 0.75rem; max-width: 22rem; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-.clickable { cursor: pointer; }
+.tag.scope-chip { font-family: var(--mono); font-size: 0.75rem; max-width: 22rem; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;
+  background: var(--surface-3); color: var(--text); }
+.tag.scope-chip.mcp { color:#79c0ff; }
+.tag.edit-chip { background: var(--accent-soft); color: var(--accent); }
+
 /* long session titles wrap instead of shoving the cost/stop controls off the row */
-.session-head .title { overflow-wrap:anywhere; }
+.session-head .title { overflow-wrap:anywhere; color: var(--text); }
 .session-head .is-flex > div:first-child { min-width:0; }
 
 /* custom MCP editor rows */
@@ -90,4 +161,9 @@ body { background: #fafafa; }
 .mcp-row { display:flex; gap:0.4rem; align-items:center; margin-bottom:0.4rem; }
 .mcp-row .mcp-name { max-width:9rem; }
 .mcp-row .mcp-val { flex:1; min-width:0; }
-.mcp-row .mcp-del { color:#cc0f35; }
+.mcp-row .mcp-del { color:#ff7b72; }
+
+/* status note line (verify result, inline errors) */
+.note-ok { color:#56d364; }
+.note-err { color:#ff7b72; }
+.note-busy { color: var(--muted); }

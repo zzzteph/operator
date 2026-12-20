@@ -1,27 +1,28 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>operator</title>
   <link rel="stylesheet" href="/vendor/bulma.min.css">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <nav class="navbar is-dark" role="navigation">
+  <nav class="navbar" role="navigation" id="nav">
     <div class="navbar-brand">
-      <a class="navbar-item" href="#/">
+      <a class="navbar-item brand" href="#/">
         <strong>operator</strong>
-        <span class="tag is-dark ml-2" id="version">—</span>
+        <span class="tag ml-2" id="version">—</span>
       </a>
     </div>
-    <div class="navbar-end">
+    <div class="navbar-end" id="nav-end">
       <a class="navbar-item" href="#/profiles">Profiles</a>
       <div class="navbar-item"><a class="button is-small is-link" href="#/new">New session</a></div>
     </div>
   </nav>
 
-  <main class="section pt-4" id="view"><!-- rendered by app.js --></main>
+  <main class="section pt-5" id="view"><!-- rendered by app.js --></main>
 
   <script type="module" src="/app.js"></script>
 </body>
