@@ -7,6 +7,7 @@
  */
 import { rmSync } from "node:fs";
 import * as store from "./store.ts";
+import { LIST_PRICES, PRICES_AS_OF, CNY_PER_USD, listPrice } from "./prices.ts";
 import * as log from "./log.ts";
 import * as auth from "./auth.ts";
 import { badScopeLines, parseScope } from "./scope.ts";
@@ -120,9 +121,11 @@ const server = Bun.serve({
       // one is set (has_key), so the browser never receives it.
       if (p === "/api/profiles" && req.method === "GET") {
         const used = store.profileUsage();
-        const rows = store.listProfiles().map((r) => ({ ...r, has_key: store.hasSecret(r.id), sessions: used[r.id] ?? 0 }));
+        const rows = store.listProfiles().map((r) => ({ ...r, has_key: store.hasSecret(r.id), sessions: used[r.id] ?? 0, list_price: listPrice(r.base_url, r.model) }));
         return json(rows);
       }
+      // Built-in list prices (USD per 1M tokens) by endpoint host and model, for the profile form.
+      if (p === "/api/prices" && req.method === "GET") return json({ asOf: PRICES_AS_OF, cnyPerUsd: CNY_PER_USD, hosts: LIST_PRICES });
       // Test an endpoint + key + model without saving anything. For an existing profile
       // (profileId) with no key in the body, the stored key is used.
       if (p === "/api/profiles/verify" && req.method === "POST") {

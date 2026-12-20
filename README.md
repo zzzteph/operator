@@ -52,10 +52,12 @@ The key stays on the server — stored keyed to the profile, used only server-si
 the browser. (With no profile, operator falls back to an `OPERATOR_PROVIDER_KEY` from the
 environment.)
 
-The provider APIs report tokens, not dollars, so a profile carries the model's price per million
-tokens (input, output, cached input) and operator does the multiplication. The presets fill it in
-for the models they know; for anything else type it from the provider's pricing page, or leave it
-empty and the meter shows tokens only.
+The provider APIs report tokens, not dollars, so operator needs each model's price per million
+tokens to show what a run costs. It knows the list prices of every model the presets suggest
+(DeepSeek, Qwen, GLM and Kimi, on both the international and China endpoints), so for those
+there's nothing to set up. A price typed on the profile overrides the list price, which is how
+you'd handle a discount, or a model operator doesn't know. Without either, the meter shows
+tokens only.
 
 ## A session
 
@@ -123,7 +125,7 @@ the change on its next run. Full list of knobs is in [docs/CONFIG.md](docs/CONFI
 ## Stop and cost
 
 Each session shows what it has spent and how many tokens and steps it has taken, live, as it
-runs (dollars need a price on the profile, see above). You keep an eye on that and press
+runs (in dollars when the model's price is known, see above). You keep an eye on that and press
 **Stop** when you've seen enough — it ends the run right away. There are no preset caps to
 guess up front; you watch the spend and decide.
 

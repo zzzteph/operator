@@ -462,9 +462,8 @@ const KIMI_MODELS = [
 const PROVIDERS = [
   { id: "custom",    label: "OpenAI-compatible (custom)",      base: "", models: [] },
   { id: "deepseek",  label: "DeepSeek",                        base: "https://api.deepseek.com/v1",
-    // Prices: DeepSeek's peak rate, USD per 1M tokens (off-peak is half).
-    models: [["deepseek-flash", "V4.1 Flash · fast, cheap", { input: 0.3, output: 1.2, cacheRead: 0.006 }],
-             ["deepseek-v4-pro", "V4 Pro · stronger reasoning, 1M context, ~3–4× the price", { input: 1.32, output: 3.96, cacheRead: 0.044 }]] },
+    models: [["deepseek-flash", "V4.1 Flash · fast, cheap"],
+             ["deepseek-v4-pro", "V4 Pro · stronger reasoning, 1M context, ~3–4× the price"]] },
   { id: "qwen",      label: "Qwen · DashScope (China)",        base: "https://dashscope.aliyuncs.com/compatible-mode/v1", models: QWEN_MODELS },
   { id: "qwen-intl", label: "Qwen · DashScope (International)", base: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", models: QWEN_MODELS },
   { id: "glm",       label: "GLM · BigModel (China)",          base: "https://open.bigmodel.cn/api/paas/v4", models: GLM_MODELS },
@@ -477,6 +476,16 @@ const priceLabel = (pj) => {
   let v = pj; try { if (typeof pj === "string") v = JSON.parse(pj || "{}"); } catch { return ""; }
   return v && Number.isFinite(v.input) && Number.isFinite(v.output) ? `$${v.input} / $${v.output} per 1M` : "";
 };
+// Built-in list prices by endpoint host and model (served by /api/prices), loaded once.
+let listPrices = null;
+const loadListPrices = () => (listPrices ??= api("/api/prices").catch(() => ({ hosts: {} })));
+const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return ""; } };
+const listPriceFor = (lp, base, model) => {
+  const t = lp?.hosts?.[hostOf(base)];
+  const pr = t?.models?.[String(model || "").trim().toLowerCase()];
+  return pr ? { ...pr, label: t.label, note: t.note } : null;
+};
+const priceText = (pr) => `$${pr.input} in · $${pr.output} out${pr.cacheRead != null ? ` · $${pr.cacheRead} cached` : ""}`;
 const providerLabel = (id) => PROVIDERS.find((p) => p.id === id)?.label || id || "custom";
 
 async function profilesView() {
@@ -509,13 +518,13 @@ async function profilesView() {
           <datalist id="p-models"></datalist>
           <div class="chips mt-2" id="p-chips"></div>
           <p class="help" id="p-models-note"></p></div>
-        <div class="field"><span class="label">Price <span class="opt">— USD per 1M tokens, optional</span></span>
+        <div class="field"><span class="label">Price <span class="opt">— USD per 1M tokens, only to override the list price</span></span>
           <div class="price-row">
-            <label><span class="help">Input</span><input class="input mono" id="p-pin" inputmode="decimal" placeholder="0.30" aria-label="Input price per 1M tokens"></label>
-            <label><span class="help">Output</span><input class="input mono" id="p-pout" inputmode="decimal" placeholder="1.20" aria-label="Output price per 1M tokens"></label>
-            <label><span class="help">Cached input</span><input class="input mono" id="p-pcache" inputmode="decimal" placeholder="0.006" aria-label="Cached input price per 1M tokens"></label>
+            <label><span class="help">Input</span><input class="input mono" id="p-pin" inputmode="decimal" aria-label="Input price per 1M tokens"></label>
+            <label><span class="help">Output</span><input class="input mono" id="p-pout" inputmode="decimal" aria-label="Output price per 1M tokens"></label>
+            <label><span class="help">Cached input</span><input class="input mono" id="p-pcache" inputmode="decimal" aria-label="Cached input price per 1M tokens"></label>
           </div>
-          <p class="help">Turns token counts into dollars on the spend meter. Without it you see tokens only. DeepSeek's presets fill in its peak rate; for the others, copy the numbers from the provider's price page.</p></div>
+          <p class="help" id="p-price-note"></p></div>
         <div class="field"><span class="label">MCP servers <span class="opt">— optional</span></span>
           <div id="p-mcp"></div>
           <p class="help mt-2">Extra tools for every session on this profile. <b>local</b> runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); <b>remote</b> is a URL. The recorder is always attached.</p></div>
@@ -541,24 +550,42 @@ async function profilesView() {
     }).join("");
     $("p-chips").querySelectorAll(".chip").forEach((c) => (c.onclick = () => {
       $("p-model").value = c.dataset.m;
-      setPrice(preset.find(([id]) => id === c.dataset.m)?.[2]);
+      setPrice(null);
     }));
     $("p-models").innerHTML = (live ?? preset.map(([id]) => id)).map((id) => `<option value="${esc(id)}"></option>`).join("");
     $("p-models-note").textContent = live
       ? `${plural(live.length, "model")} on this endpoint for this key. Type in the field to search them${preset.some(([id]) => !live.includes(id)) ? "; crossed-out suggestions aren't among them" : ""}.`
       : preset.length ? `Suggestions as of ${MODELS_AS_OF}. Models get renamed and retired often; List models shows what your key can use today.` : "Type the model name your endpoint serves, or use List models.";
   };
+  // The list price for what the form says now: shown as the fields' placeholders, and
+  // used whenever the fields are left empty.
+  const paintPrice = async () => {
+    const lp = await loadListPrices();
+    const pr = listPriceFor(lp, val("p-base"), val("p-model"));
+    $("p-pin").placeholder = pr ? String(pr.input) : "";
+    $("p-pout").placeholder = pr ? String(pr.output) : "";
+    $("p-pcache").placeholder = pr?.cacheRead != null ? String(pr.cacheRead) : "";
+    const typed = ["p-pin", "p-pout", "p-pcache"].some((id) => val(id) !== "");
+    $("p-price-note").innerHTML = pr
+      ? `${typed ? "Your numbers override, and empty fields keep," : "Leave these empty to use"} the list price for <span class="mono">${esc(val("p-model"))}</span> on ${esc(pr.label)}: ${esc(priceText(pr))}${pr.note ? ` <span class="muted">(${esc(pr.note)})</span>` : ""}. Prices as of ${esc(lp.asOf || "")}; providers change them, so type your own if yours differ.`
+      : val("p-model")
+        ? `operator has no list price for <span class="mono">${esc(val("p-model"))}</span> on this endpoint. Enter one to see dollars on the spend meter; without it you see tokens only.`
+        : "Pick a model to see its list price.";
+  };
   const setPrice = (pr) => {
     $("p-pin").value = pr?.input ?? ""; $("p-pout").value = pr?.output ?? ""; $("p-pcache").value = pr?.cacheRead ?? "";
+    paintPrice();
   };
   $("p-type").onchange = () => {
     const pv = presetOf($("p-type").value); if (!pv) return;
     $("p-base").value = pv.base; $("p-model").value = pv.model;
-    setPrice(pv.models[0]?.[2]);
+    setPrice(null);
     live = null; paintModels();
   };
-  $("p-base").oninput = () => { if (live) { live = null; paintModels(); } };
-  paintModels();
+  $("p-base").oninput = () => { if (live) { live = null; paintModels(); } paintPrice(); };
+  $("p-model").addEventListener("input", paintPrice);
+  ["p-pin", "p-pout", "p-pcache"].forEach((id) => $(id).addEventListener("input", paintPrice));
+  paintModels(); paintPrice();
   const paint = (rows) => {
     $("prof-n").textContent = rows.length ? num(rows.length) : "";
     const list = $("prof-list");
@@ -568,7 +595,7 @@ async function profilesView() {
         <div class="is-flex is-justify-content-space-between" style="gap:12px;align-items:flex-start;flex-wrap:wrap">
           <div style="min-width:0;flex:1 1 220px">
             <div class="item-title">${esc(p.name)}</div>
-            <div class="item-peek">${esc(providerLabel(p.provider_type))} · <span class="mono">${esc(p.model) || "no model"}</span>${servers.length ? ` · ${plural(servers.length, "MCP server")}` : ""}${p.sessions ? ` · used by ${plural(p.sessions, "session")}` : ""}${priceLabel(p.price_json) ? ` · ${priceLabel(p.price_json)}` : ""}</div>
+            <div class="item-peek">${esc(providerLabel(p.provider_type))} · <span class="mono">${esc(p.model) || "no model"}</span>${servers.length ? ` · ${plural(servers.length, "MCP server")}` : ""}${p.sessions ? ` · used by ${plural(p.sessions, "session")}` : ""}${priceLabel(p.price_json) ? ` · ${priceLabel(p.price_json)}` : p.list_price ? ` · <span title="List price; set your own on the profile to override">${priceLabel(p.list_price)} (list)</span>` : ""}</div>
             <div class="item-peek mono">${esc(p.base_url) || "no endpoint"}</div>
             <div class="pills mt-2">
               ${p.has_key ? `<span class="pill">key set</span>` : `<span class="pill st-stopped">no key</span>`}
@@ -659,8 +686,16 @@ async function profilesView() {
   const formVals = () => ({
     name: val("p-name"), providerType: $("p-type").value, baseUrl: val("p-base"),
     apiKey: $("p-key").value.trim(), model: val("p-model"), mcp: mcp.get(),
-    price: { input: val("p-pin"), output: val("p-pout"), cacheRead: val("p-pcache") },
+    price: priceVals(),
   });
+  // Typing one number overrides just that one: the fields left empty keep the list price
+  // (shown as their placeholder). All empty = no override, the list price is used.
+  const priceVals = () => {
+    const ids = ["p-pin", "p-pout", "p-pcache"];
+    if (ids.every((id) => val(id) === "")) return { input: "", output: "", cacheRead: "" };
+    const [input, output, cacheRead] = ids.map((id) => val(id) || $(id).placeholder || "");
+    return { input, output, cacheRead };
+  };
   $("p-test").onclick = async () => {
     const v = formVals(), btn = $("p-test");
     const stored = !v.apiKey && editing?.has_key;
@@ -943,7 +978,7 @@ function renderOverview(b) {
           <dt>Profile</dt><dd id="rc-profile"></dd>
           <dt>Model</dt><dd><span class="mono">${esc(eng.model || "—")}</span>${eng.overridden.model ? own : ""}</dd>
           <dt>Endpoint</dt><dd><span class="mono break">${esc(eng.baseUrl || "—")}</span>${eng.overridden.baseUrl ? own : ""}</dd>
-          <dt>Price</dt><dd>${eng.price ? `<span class="mono">$${eng.price.input}</span> in · <span class="mono">$${eng.price.output}</span> out${eng.price.cacheRead != null ? ` · <span class="mono">$${eng.price.cacheRead}</span> cached` : ""} <span class="muted">per 1M tokens</span>` : `<span class="muted">not set — spend shows tokens only</span>`}</dd>
+          <dt>Price</dt><dd>${eng.price ? `<span class="mono">$${eng.price.input}</span> in · <span class="mono">$${eng.price.output}</span> out${eng.price.cacheRead != null ? ` · <span class="mono">$${eng.price.cacheRead}</span> cached` : ""} <span class="muted">per 1M tokens${eng.priceSource === "list" ? " · list price" : ""}</span>` : `<span class="muted">not set — spend shows tokens only</span>`}</dd>
           <dt>Key</dt><dd>${!eng.hasKey ? `<span style="color:var(--c-med)">none</span>` : eng.profile ? "from the profile" : `<span class="mono">OPERATOR_PROVIDER_KEY</span>`}</dd>
           <dt>Scope enforcement</dt><dd>by the agent's instructions — there is no network-level block yet</dd>
           <dt>MCP servers</dt><dd>${eng.servers.length ? `<span class="pills">${eng.servers.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}</dd>

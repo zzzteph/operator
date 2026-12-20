@@ -8,6 +8,7 @@ import { Database } from "bun:sqlite";
 import * as log from "./log.ts";
 import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
+import { listPrice } from "./prices.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -284,7 +285,17 @@ export interface EngineSetup {
   baseUrl: string; model: string;
   overridden: { baseUrl: boolean; model: boolean }; // set on the session, not taken from the profile
   servers: McpServer[];
-  price: Price | null; // the profile's price, when the session runs the profile's own model
+  price: Price | null;
+  /** Where the price came from: set on the profile, or the built-in list price for the model. */
+  priceSource: "profile" | "list" | null;
+}
+
+/** The profile's own price if it has one, else the list price for its endpoint and model. */
+export function effectivePrice(p: ProfileRow): { price: Price | null; source: "profile" | "list" | null } {
+  const own = priceOf(p);
+  if (own) return { price: own, source: "profile" };
+  const list = listPrice(p.base_url, p.model);
+  return { price: list, source: list ? "list" : null };
 }
 
 function sessionCfg(s: SessionRow): { profileId?: string | null; baseUrl?: string; model?: string; mcp?: McpServer[] } {
@@ -302,16 +313,20 @@ export function sessionEngine(s: SessionRow): EngineSetup {
   const prof = cfg.profileId ? getProfile(cfg.profileId) : null;
   const own = { baseUrl: (cfg.baseUrl ?? "").trim(), model: (cfg.model ?? "").trim() };
   if (!prof) {
+    const list = listPrice(own.baseUrl, own.model);
     return { profile: null, profileMissing: !!cfg.profileId, ...own,
-             overridden: { baseUrl: false, model: false }, servers: cfg.mcp ?? [], price: null };
+             overridden: { baseUrl: false, model: false }, servers: cfg.mcp ?? [], price: list, priceSource: list ? "list" : null };
   }
   let servers: McpServer[] = [];
   try { servers = JSON.parse(prof.mcp_json || "[]"); } catch { /* bad row: no servers */ }
+  const baseUrl = own.baseUrl || prof.base_url, model = own.model || prof.model;
+  const ownPrice = own.model ? null : priceOf(prof); // a pinned model isn't the one the price was set for
+  const list = ownPrice ? null : listPrice(baseUrl, model);
   return {
     profile: { id: prof.id, name: prof.name }, profileMissing: false,
-    baseUrl: own.baseUrl || prof.base_url, model: own.model || prof.model,
+    baseUrl, model,
     overridden: { baseUrl: !!own.baseUrl, model: !!own.model }, servers,
-    price: own.model ? null : priceOf(prof), // a pinned model isn't the one the price was set for
+    price: ownPrice ?? list, priceSource: ownPrice ? "profile" : list ? "list" : null,
   };
 }
 

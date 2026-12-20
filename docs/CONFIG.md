@@ -178,11 +178,18 @@ reads the endpoint, model, key and MCP servers from it every time it starts.
   reports only `has_key`, never the value.
 - **Price** is what the model costs in USD per 1M tokens: input, output and cached input.
   Provider APIs return token counts but no dollar figure, so this is what turns a run's
-  tokens into the spend you see. Presets fill it in for the models they list, as of
-  December 2026; providers change prices, so check theirs now and then. Leave it blank and
-  the session shows tokens with "no price set" instead of a dollar amount. Cached input
-  defaults to the input price when blank. A session that pins its own model gets no price,
-  since the profile's price is for a different model.
+  tokens into the spend you see. Leave it empty for any model the presets list: operator
+  uses that model's list price for the endpoint (the form shows which). The list is in
+  `src/prices.ts`, checked against the providers' price pages in December 2026:
+  - DeepSeek at its peak rate (off-peak hours cost half, so real spend can be lower);
+  - Qwen at the first input tier (up to 256K tokens);
+  - the China endpoints (DashScope, BigModel, Moonshot China) bill in yuan, converted at
+    6.7 ¥ per $, so their dollar figures are close rather than exact.
+
+  Type a price to override it: a negotiated rate, a model operator doesn't know, or a
+  provider that changed its prices. Without either, the session shows tokens with "no price
+  set" instead of a dollar amount. Cached input defaults to the input price when blank. A
+  session that pins its own model uses that model's list price, not the profile's.
 - **Edit** loads a saved profile back into the form. Leave the key blank to keep the
   stored one; a changed key, endpoint or model has to pass verification again before
   it's saved. Every session on the profile uses the edited version from its next start.
