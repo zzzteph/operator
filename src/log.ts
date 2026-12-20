@@ -8,7 +8,7 @@
  * agent's own stream: tool calls with their input/output, finished reasoning/text,
  * usage). Read it with jq, ship it anywhere, or pull it from /api/sessions/:id/log.jsonl.
  */
-import { appendFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const MAX_LINE = Number(process.env.OPERATOR_LOG_MAX_BYTES || 65536); // cap one payload so a huge tool dump can't blow disk
@@ -48,3 +48,8 @@ export function read(sessionId: string): string {
 // High-frequency streaming events we don't persist (token-by-token noise); we keep the "ended" forms.
 const SKIP = /\.(delta|streamed|first-token|input-delta)$/i;
 export function shouldPersist(type: string): boolean { return !SKIP.test(type) && type !== "stream_event"; }
+
+/** Delete a session's log file (the session itself was deleted). */
+export function remove(sessionId: string) {
+  try { rmSync(logPath(sessionId), { force: true }); } catch {}
+}

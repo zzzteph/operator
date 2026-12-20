@@ -433,6 +433,7 @@ strong { color: var(--text); }
 .inline-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
 .inline-bar .input { width: 120px; }
 .inline-bar > .muted { flex: 1 1 260px; }
+.inline-bar.danger { border-color: var(--c-crit-bd); }
 
 /* ---------------- forms: step cards (new session) ---------------- */
 .step-card .card-head { justify-content: flex-start; }

@@ -44,6 +44,7 @@ const I = {
   search: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
   play: svg('<path d="M7 5v14l11-7z"/>'),
   stop: svg('<rect x="6" y="6" width="12" height="12" rx="1.5"/>'),
+  trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'),
   download: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
   target: svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.5"/>'),
   route: svg('<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h7"/>'),
@@ -176,17 +177,20 @@ function sessionTotals(rows) {
         <div class="kpi-value">${fmtCost(spend)}</div><div class="kpi-foot">${num(tokens)} tokens</div></div>`;
 }
 let listTimer = null;
+let listNote = ""; // shown once on the list (e.g. after a delete)
 async function listSessions() {
   markNav("sessions"); page();
   clearInterval(listTimer);
   let rows = await api("/api/sessions");
   setNavCount(rows);
+  const note = listNote; listNote = "";
   view.innerHTML = `
     <header class="page-head">
       <div class="lead"><h1 class="page-title">Sessions</h1>
         <p class="page-sub">Each session is one engagement: a goal, a scope, and an agent working it.</p></div>
       <div class="actions"><a class="btn btn-primary" href="#/new">${I.plus} New session</a></div>
     </header>
+    ${note ? `<div id="list-note"><div class="banner ok" role="status"><div class="msg">${note}</div><button class="x" aria-label="Dismiss">×</button></div></div>` : ""}
     ${rows.length ? `
     <section class="kpis" aria-label="Totals" id="s-kpis">${sessionTotals(rows)}</section>
     <div class="toolbar">
@@ -203,6 +207,7 @@ async function listSessions() {
     : emptyState(I.target, "No sessions yet",
         "A session points the agent at a target. Give it a goal and a scope; it raises hypotheses, tests them, and records what it proves.",
         `<a class="btn btn-primary" href="#/new">${I.plus} New session</a>`)}`;
+  const ln = $("list-note"); if (ln) ln.querySelector(".x").onclick = () => ln.remove();
   if (!rows.length) return;
 
   const st = { q: "", status: "", sort: "created", dir: "desc" };
@@ -717,6 +722,7 @@ async function sessionView(id) {
     </header>
     <div id="banner"></div>
     <div id="demo-bar"></div>
+    <div id="del-bar"></div>
     <section class="kpis six" id="kpis" aria-label="Session totals"></section>
     <nav class="tabbar" id="tabs" aria-label="Session sections"></nav>
     <div id="tab-body"></div>`;
@@ -753,10 +759,12 @@ function paintHeader() {
   const key = running ? "run" : "idle:" + s.status;
   if (el.dataset.key === key) return; // don't rebuild (and reset) buttons on every live tick
   el.dataset.key = key;
+  const del = `<button class="btn btn-ghost" id="b-del" title="Delete this session" aria-label="Delete session">${I.trash}<span class="hide-sm">Delete</span></button>`;
   el.innerHTML = running
-    ? `<button class="btn btn-danger" id="b-stop">${I.stop} Stop</button>`
-    : `<button class="btn btn-ghost" id="b-demo" title="Load demo data to try the UI at scale">Demo data</button>
+    ? `${del}<button class="btn btn-danger" id="b-stop">${I.stop} Stop</button>`
+    : `${del}<button class="btn btn-ghost" id="b-demo" title="Load demo data to try the UI at scale">Demo data</button>
        <button class="btn btn-primary" id="b-start">${I.play} ${s.status === "configuring" ? "Start" : "Run again"}</button>`;
+  $("b-del").onclick = () => toggleDeleteBar();
   const stop = $("b-stop");
   if (stop) stop.onclick = async () => {
     busy(stop, true);
@@ -771,6 +779,30 @@ function paintHeader() {
   const demo = $("b-demo");
   if (demo) demo.onclick = () => toggleDemoBar();
 }
+// Delete asks right here, under the header, and says what goes with the session.
+function toggleDeleteBar() {
+  const el = $("del-bar");
+  if (el.innerHTML) { el.innerHTML = ""; return; }
+  const c = cur.counts || {}, s = cur.session;
+  const what = [[c.findings, "finding"], [c.hypotheses, "hypothesis", "hypotheses"], [c.chains, "attack path"],
+    [c.screenshots, "screenshot"], [c.assets, "endpoint"]].filter(([n]) => n > 0).map(([n, one, many]) => plural(n, one, many))
+    .concat("the activity log and the run's working files").join(", ");
+  el.innerHTML = `<div class="inline-bar danger" role="group" aria-label="Confirm delete">
+    <span class="muted"><b>Delete “${esc(s.title)}”?</b> ${s.status === "running" ? "The run is stopped first. " : ""}This removes ${esc(what)}. It can't be undone; export first if you want a copy.</span>
+    <button class="btn btn-sm btn-danger" id="del-go">${I.trash} Delete session</button>
+    <button class="btn btn-sm btn-ghost" id="del-x">Keep</button></div>`;
+  $("del-x").onclick = () => (el.innerHTML = "");
+  $("del-x").focus();
+  $("del-go").onclick = async () => {
+    busy($("del-go"), true);
+    try {
+      await api(`/api/sessions/${encodeURIComponent(cur.id)}`, { method: "DELETE" });
+      listNote = `Deleted “${esc(s.title)}”.`;
+      location.hash = "#/";
+    } catch (e) { el.innerHTML = ""; banner("err", `<b>Couldn't delete the session.</b> ${esc(e.message)}`); }
+  };
+}
+
 function banner(kind, html) {
   const el = $("banner"); if (!el) return;
   el.innerHTML = `<div class="banner ${kind}" role="${kind === "err" ? "alert" : "status"}"><div class="msg">${html}</div>

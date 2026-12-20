@@ -114,6 +114,14 @@ the dollar figure is those tokens at the profile's price (see Profiles below). Y
 enough; Stop ends the run immediately. (You keep the cost in view and decide, rather
 than guessing a cap up front.)
 
+### Deleting a session
+
+**Delete** in the session header removes the session and everything recorded for it
+(hypotheses, findings, paths, screenshots, endpoints, events), its JSONL log, and its
+working directory under `OPERATOR_WORK`. A running session is stopped first. Screenshots
+saved outside the working directory are left where they are. There is no undo; use
+**Export (.json)** on the Activity tab first if you want a copy.
+
 ### The model key
 
 The key comes from the session's **profile**, read when the run starts — it's stored

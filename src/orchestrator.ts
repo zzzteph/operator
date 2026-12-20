@@ -86,7 +86,8 @@ export async function start(id: string): Promise<void> {
   if (!v.ok) throw new Error(`model check failed — ${v.error}`);
 
   const scope = JSON.parse(s.scope_json) as ScopeEntry[];
-  const workspace = join(process.env.OPERATOR_WORK || "/tmp/operator", id);
+  if (!store.getSession(id)) throw new Error("the session was deleted");
+  const workspace = store.workspaceDir(id);
   mkdirSync(workspace, { recursive: true });
 
   // Per-session opencode config: OpenAI-compatible provider + the recorder MCP, websearch off (strict scope).
@@ -140,15 +141,18 @@ export async function start(id: string): Promise<void> {
   (async () => {
     const handle = eventHandler(id, session.id, () => setTimeout(() => void release(id), 0));
     try {
-      for await (const ev of host.events.subscribe()) handle(ev);
+      for await (const ev of host.events.subscribe()) {
+        try { handle(ev); }
+        catch (err) { if (!store.getSession(id)) break; throw err; } // deleted mid-run: nothing left to record into
+      }
     } catch (err: any) {
-      store.logEvent(id, "stream.error", { error: String(err?.message ?? err) });
+      try { store.logEvent(id, "stream.error", { error: String(err?.message ?? err) }); } catch {}
     }
   })();
 
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
   host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, mcp.map((m) => m.name).filter((n) => n !== "operator"), cfg.context ?? "") }, { signal: abort.signal })
-    .catch((err: any) => store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }));
+    .catch((err: any) => { try { store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }); } catch {} });
 }
 
 /**
@@ -233,6 +237,7 @@ export async function stop(id: string, reason = "user"): Promise<void> {
   running.delete(id);
   try { r.abort.abort(); } catch {}
   try { await r.host.close?.(); } catch {}
+  if (reason === "deleted") return;
   store.logEvent(id, "stopped", { reason });
   const s = store.getSession(id);
   if (s && s.status === "running") store.setStatus(id, "stopped");

@@ -6,6 +6,7 @@
  */
 import { Database } from "bun:sqlite";
 import * as log from "./log.ts";
+import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
@@ -169,6 +170,17 @@ export function createSession(s: {
     .run(id, s.title, "configuring", s.goalText, s.scopeJson, s.configJson, now());
   return id;
 }
+/** Remove a session and everything recorded for it: hypotheses, findings, paths,
+ *  screenshots, endpoints and events go with it (ON DELETE CASCADE). */
+export function deleteSession(id: string) {
+  open().query(`DELETE FROM sessions WHERE id=?`).run(id);
+  deleteSecret(id); // a key stored on the session itself (sessions from before 0.1.3)
+}
+/** The run's working directory: the engine config, files the agent writes, screenshots. */
+export function workspaceDir(id: string): string {
+  return join(process.env.OPERATOR_WORK || "/tmp/operator", id.replace(/[^\w-]/g, "_"));
+}
+
 export function setStatus(id: string, status: SessionStatus, error?: string) {
   const d = open();
   const started = status === "running" ? now() : null;

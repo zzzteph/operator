@@ -5,6 +5,7 @@
  * a lightweight SSE tick (counts + latest event id), and the page refetches the
  * page it is showing — we never stream thousands of rows down a socket.
  */
+import { rmSync } from "node:fs";
 import * as store from "./store.ts";
 import * as log from "./log.ts";
 import * as auth from "./auth.ts";
@@ -251,6 +252,16 @@ const server = Bun.serve({
           const e = store.sessionEngine(s);
           const engine = { ...e, servers: e.servers.map((x) => ({ name: x.name, type: x.type })), hasKey: !!store.sessionKey(s) };
           return json({ session: s, counts: store.counts(id), engine });
+        }
+
+        // Delete: stop a live run first, then the rows (they cascade), the log file and the
+        // run's workspace. Screenshots normally sit in the workspace; files elsewhere are left alone.
+        if (!sub && req.method === "DELETE") {
+          if (s.status === "running") { try { const { stop } = await import("./orchestrator.ts"); await stop(id, "deleted"); } catch {} }
+          store.deleteSession(id);
+          log.remove(id);
+          try { rmSync(store.workspaceDir(id), { recursive: true, force: true }); } catch {}
+          return json({ ok: true });
         }
 
         if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));

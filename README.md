@@ -103,8 +103,13 @@ the change on its next run. Full list of knobs is in [docs/CONFIG.md](docs/CONFI
 ## Stop and cost
 
 Each session shows what it has spent and how many tokens and steps it has taken, live, as it
-runs (dollars need a price on the profile, see above). You keep an eye on that and press **Stop** when you've seen enough — it ends the run right
-away. There are no preset caps to guess up front; you watch the spend and decide.
+runs (dollars need a price on the profile, see above). You keep an eye on that and press
+**Stop** when you've seen enough — it ends the run right away. There are no preset caps to
+guess up front; you watch the spend and decide.
+
+**Delete** (next to Stop) gets rid of a session for good: everything it recorded, its log and
+the run's working files. It asks once, inline, and stops a live run first. Take an export
+before if you want to keep the results.
 
 ## Authorization
 
