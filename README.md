@@ -25,6 +25,10 @@ Open http://localhost:8080 and sign in as `admin`. If you skip `OPERATOR_PASSWOR
 password is `admin` too, and the logs warn you about it. That's fine on localhost; set a real
 one before the port is reachable from anywhere else.
 
+On a home network, add `--dns 1.1.1.1 --dns 8.8.8.8` to that command. Recon tools resolve
+thousands of names in a burst, and a home router's resolver tends to give up under that load.
+When it does, the agent can't reach the model API either, and the run stalls on retries.
+
 ## Point it at a model
 
 operator talks to any OpenAI-compatible endpoint, so most hosted models work. Save a **profile**
@@ -139,6 +143,16 @@ Nobody sits at a run to answer it, so operator makes sure it never waits for som
 - A model call that goes silent is dropped by the engine after 15 minutes and retried, up to four
   times; after that the run ends with an error. If nothing at all comes from the agent for 15
   minutes, the session page says so, so you can Stop rather than wait.
+
+A run ends when the agent says it's done, not just because it stopped talking. Models trained
+as chat assistants like to stop halfway with a progress report and "want me to dig into X next?".
+Nobody answers that in a run, so operator tells the agent to carry on, or to reply DONE if the
+scope really is covered. If it stops again without doing anything in between, the run ends there.
+The feed shows each of these.
+
+Long scans don't get cut off either. When the agent ends its turn while a scan is still running in
+the background, the run stays open and the page says what it's waiting for; the agent picks up
+again by itself when the scan finishes. Stop ends it on the spot and cancels the scan.
 
 Loops get a nudge, not a kill switch. The same call made three times (then six, nine…), or forty
 tool calls without recording anything, puts a message in front of the agent at its next step:

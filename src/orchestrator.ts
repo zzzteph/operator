@@ -18,7 +18,7 @@ import * as log from "./log.ts";
 import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 
-interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; }
+interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; dispose?: () => void; }
 const running = new Map<string, Running>();
 
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
@@ -65,11 +65,19 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     ``,
     `Before each tool call, write one short sentence on what you are about to do and why (e.g. "Checking whether`,
     `the order endpoint checks ownership by requesting another account's order"). The operator watches that line.`,
-    `Nobody answers questions during the run. When something is unclear, decide for yourself within the scope,`,
+    `This run is unattended. Nobody reads your messages while it runs and nobody will reply, so never stop to report`,
+    `progress, ask what to do next or offer options. When something is unclear, decide for yourself within the scope,`,
     `note the assumption with operator_note_write, and carry on.`,
     ``,
+    `Long scans: the shell moves a command to the background after about 2 minutes, and its result reaches you by`,
+    `itself later as a <background-result> message. Keep working on other leads meanwhile; when you have nothing else`,
+    `to do, call the wait tool rather than ending your turn. Don't kill and restart a scan because its output file is`,
+    `still empty: scanners often write only when they find something. Keep request rates and concurrency moderate:`,
+    `flooding the network or the local DNS resolver breaks your own connection to the model.`,
+    ``,
     `Think about how to be efficient: don't run everything blindly, reuse what you already found, drop dead leads.`,
-    `Stay strictly in scope. Begin.`,
+    `Finish only when the goal is covered across the whole scope: then reply with DONE on the first line, followed`,
+    `by your final summary. Stay strictly in scope. Begin.`,
   ].join("\n");
 }
 
@@ -155,18 +163,23 @@ export async function start(id: string): Promise<void> {
     reject: (sessionID, requestID, message) => host.permission.reply({ sessionID, requestID, decision: "reject", message }).catch(quiet),
     cancelForm: (sessionID, formID, message) => host.sessions.form.cancel({ sessionID, formID, message }).catch(quiet),
     steer: (sessionID, text) => host.sessions.prompt({ sessionID, text, delivery: "steer" }).catch(quiet),
+    resume: (sessionID, text) => host.sessions.prompt({ sessionID, text, delivery: "queue" }, { signal: abort.signal }).catch(quiet),
   });
   // Nothing from the engine for a long while: say so in the feed (once per silence). The
   // engine gives up on a silent model stream by itself (15 min) and retries 4 times;
   // a shell command is waited on for at most 10 min before it moves to the background.
   const r = running.get(id);
-  if (r) r.watchdog = setInterval(() => {
-    const mins = Math.floor((Date.now() - handle.lastAt()) / 60000);
-    if (mins >= QUIET_MIN && handle.quietNoted() !== handle.lastAt()) {
-      handle.noteQuiet();
-      try { store.logEvent(id, "guard.quiet", { minutes: mins }); } catch {}
-    }
-  }, 60000);
+  if (r) {
+    r.dispose = handle.dispose;
+    r.watchdog = setInterval(() => {
+      const mins = Math.floor((Date.now() - handle.lastAt()) / 60000);
+      if (mins >= QUIET_MIN && handle.quietNoted() !== handle.lastAt()) {
+        handle.noteQuiet();
+        const jobs = handle.waitingOn();
+        try { store.logEvent(id, "guard.quiet", { minutes: mins, ...(jobs.length ? { jobs } : {}) }); } catch {}
+      }
+    }, 60000);
+  }
   (async () => {
     try {
       for await (const ev of host.events.subscribe()) {
@@ -198,12 +211,23 @@ export interface GuardActions {
   cancelForm(sessionID: string, formID: string, message: string): unknown;
   /** Put a message in front of the agent at its next step, without stopping it. */
   steer(sessionID: string, text: string): unknown;
+  /** Send the agent a message that starts a new turn once it has finished the current one. */
+  resume?(sessionID: string, text: string): unknown;
 }
 const NOBODY = "Nobody is watching this run to answer. Decide for yourself within the scope, note the assumption with operator_note_write, and carry on.";
+export const CONTINUE = "operator: this run is unattended. Nobody reads your messages until it ends, and nobody will reply or pick " +
+  "an option. If any in-scope work is left, including anything you just offered to do, do it now. A background job's result " +
+  "reaches you by itself as a <background-result> message; to wait for one, call the wait tool instead of ending your turn. " +
+  "Only when the goal is covered across the whole scope, reply with DONE on the first line, then your final summary.";
+export const JOB_DONE = "operator: your background job has finished and its result is in your messages. Carry on with the run; " +
+  "when the goal is covered across the whole scope, reply with DONE on the first line, then your final summary.";
 export const REPEAT_AT = 3;      // the same call this many times (within the last REPEAT_WINDOW) → nudge
 export const REPEAT_WINDOW = 30;
 export const DRIFT_AT = 40;      // this many tool calls without recording anything → nudge
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
+export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
+// The agent's own word that it has finished (the briefing asks for DONE on the first line).
+const SAYS_DONE = /^[\s>*_#`]*DONE\b/m;
 
 // Same input regardless of key order; a timeout change doesn't make it a different call.
 function callKey(tool: string, input: unknown): string {
@@ -212,20 +236,49 @@ function callKey(tool: string, input: unknown): string {
   return tool + " " + JSON.stringify(norm(input ?? {}));
 }
 
-export function eventHandler(id: string, rootSession: string, onEnd: () => void, act?: GuardActions) {
+export function eventHandler(id: string, rootSession: string, onEnd: () => void, act?: GuardActions, opts: { wakeGraceMs?: number } = {}) {
   const mine = new Set<string>([rootSession]);
   const usage = new Map<string, { cost: number; tin: number; tout: number }>();
   const toolNames = new Map<string, string>(); // tool call id → tool name (named in tool.input.started)
   const said = new Map<string, string>(); // session → what the agent wrote since its last tool call
   const recent: string[] = [];             // keys of the last REPEAT_WINDOW calls
+  const jobs = new Map<string, string>();  // background jobs still running → what they are
   let sinceRecord = 0, lastAt = Date.now(), quietAt = 0;
+  let recordMark = store.lastRecordId(id); // newest thing the recorder wrote, as of the last drift check
+  let worked = 0;      // tool calls since the agent last ended its turn and was asked to carry on
+  let waiting = false; // the agent ended its turn while background jobs were still running
+  let ended = false;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const n = (x: unknown) => Number(x) || 0;
+  const finish = () => {
+    if (ended) return;
+    ended = true; waiting = false; clearTimeout(wakeTimer);
+    store.setStatus(id, "done"); store.logEvent(id, "session.done", {}); onEnd();
+  };
+  // The agent finished a turn. A run is over only when the agent says DONE, or ends a turn
+  // again without having done anything since it was asked to carry on. While background jobs
+  // run it isn't over either: the engine wakes the agent with each job's result.
+  const turnEnded = (last: string | undefined) => {
+    if (jobs.size) {
+      waiting = true;
+      store.logEvent(id, "run.waiting", { jobs: [...jobs.values()].slice(0, 5), count: jobs.size });
+      return;
+    }
+    waiting = false;
+    if (!SAYS_DONE.test(last ?? "") && worked > 0 && act?.resume) {
+      worked = 0;
+      store.logEvent(id, "run.continue", {});
+      act.resume(rootSession, CONTINUE);
+      return;
+    }
+    finish();
+  };
   const handle = (ev: unknown) => {
     const e = ev as any;
     const type: string = e?.type ?? "event";
     const d = e?.data ?? {};
     if ((type === "session.created" || type === "session.forked") && d.parentID && mine.has(d.parentID) && d.sessionID) mine.add(d.sessionID);
-    const sid: string | undefined = d.sessionID ?? d.form?.sessionID;
+    const sid: string | undefined = d.sessionID ?? d.form?.sessionID ?? d.info?.sessionID;
     if (sid && !mine.has(sid)) return;
     lastAt = Date.now();
     if (type === "session.tool.input.started" && d.id && d.name) toolNames.set(String(d.id), String(d.name));
@@ -260,6 +313,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       }
       case "session.tool.called": {
         store.bumpSteps(id);
+        worked++;
         const intent = said.get(String(sid ?? rootSession));
         said.delete(String(sid ?? rootSession));
         // The recorder's own tools (operator_*) already log a readable event of their own.
@@ -276,7 +330,11 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
           act?.steer(String(sid ?? rootSession), `operator: you have now made this exact call ${times} times: ${what}. ` +
             `Repeating it won't change the answer. Use what it already returned, try a different approach, or move to another lead.`);
         }
+        // Recorder calls made from a script (code mode) don't show up as operator_* tools,
+        // so look at what the recorder actually wrote before calling it drift.
         if (++sinceRecord >= DRIFT_AT && sinceRecord % DRIFT_AT === 0) {
+          const latest = store.lastRecordId(id);
+          if (latest > recordMark) { recordMark = latest; sinceRecord = 0; break; }
           store.logEvent(id, "guard.drift", { calls: sinceRecord });
           act?.steer(String(sid ?? rootSession), `operator: ${sinceRecord} tool calls since you last recorded anything. Take stock: ` +
             `record what you have learned (operator_hypothesis_update, operator_note_write), drop leads that are going nowhere, ` +
@@ -313,15 +371,39 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       case "session.tool.failed":
         store.logEvent(id, type, { tool: tool ?? "tool", error: d.error?.message ?? d.error }, tool);
         break;
+      // Background work: a shell command moved to the background, a sub-agent, a script.
+      case "experimental.job.updated": {
+        const j = d.info ?? {};
+        if (!j.id || j.persistent) break; // a persistent shell is a service the agent keeps, not work to wait for
+        if (j.status === "running") { jobs.set(String(j.id), String(j.command ?? j.description ?? j.title ?? j.kind ?? "job").slice(0, 200)); break; }
+        if (!jobs.delete(String(j.id)) || jobs.size || !waiting) break;
+        // The last one is done. The engine wakes the agent with its result by itself; if it
+        // hasn't within a minute (a cancelled job sends nothing), ask the agent to carry on.
+        clearTimeout(wakeTimer);
+        wakeTimer = setTimeout(() => {
+          if (!waiting || ended || jobs.size) return;
+          waiting = false;
+          if (act?.resume) { store.logEvent(id, "run.resumed", { nudged: true }); act.resume(rootSession, JOB_DONE); }
+          else finish();
+        }, opts.wakeGraceMs ?? WAKE_GRACE_MS);
+        break;
+      }
+      case "session.execution.started":
+        if (d.sessionID === rootSession && waiting) {
+          waiting = false; clearTimeout(wakeTimer);
+          store.logEvent(id, "run.resumed", {});
+        }
+        break;
       case "session.execution.succeeded":
-        if (d.sessionID === rootSession) {
+        if (d.sessionID === rootSession && !ended) {
           const last = said.get(rootSession);
           if (last) { said.delete(rootSession); store.logEvent(id, "agent.said", { text: last.slice(0, 2000) }); }
-          store.setStatus(id, "done"); store.logEvent(id, "session.done", {}); onEnd();
+          turnEnded(last);
         }
         break;
       case "session.execution.failed":
-        if (d.sessionID === rootSession) {
+        if (d.sessionID === rootSession && !ended) {
+          ended = true; waiting = false; clearTimeout(wakeTimer);
           const msg = String(d.error?.message ?? JSON.stringify(d.error ?? {})).slice(0, 500);
           store.setStatus(id, "error", msg);
           store.logEvent(id, "session.error", { error: msg });
@@ -334,6 +416,9 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
     lastAt: () => lastAt,
     quietNoted: () => quietAt,
     noteQuiet: () => { quietAt = lastAt; },
+    /** What the agent is waiting on, when it has ended its turn until background jobs finish. */
+    waitingOn: () => (waiting ? [...jobs.values()] : []),
+    dispose: () => { ended = true; clearTimeout(wakeTimer); },
   });
 }
 
@@ -343,6 +428,7 @@ async function release(id: string): Promise<void> {
   if (!r) return;
   running.delete(id);
   clearInterval(r.watchdog);
+  r.dispose?.();
   try { await r.host.close?.(); } catch {}
 }
 
@@ -351,6 +437,7 @@ export async function stop(id: string, reason = "user"): Promise<void> {
   if (!r) return;
   running.delete(id);
   clearInterval(r.watchdog);
+  r.dispose?.();
   try { r.abort.abort(); } catch {}
   try { await r.host.close?.(); } catch {}
   if (reason === "deleted") return;

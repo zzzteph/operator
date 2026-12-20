@@ -741,7 +741,7 @@ async function sessionView(id) {
     paintHeader(); paintKpis(); paintTabs();
     if (was !== d.session.status) paintProfileRow();
     if (was !== "error" && d.session.status === "error" && d.session.error) banner("err", `<b>The run stopped with an error.</b> ${esc(d.session.error)}`);
-    paintQuiet(d.quiet);
+    paintQuiet(d.quiet, d.waiting);
     liveRefresh();
   };
 }
@@ -805,13 +805,22 @@ function toggleDeleteBar() {
   };
 }
 
-// Shown while the latest thing in the run is a long silence from the agent.
-function paintQuiet(minutes) {
+// Shown while the latest thing in the run is a long silence from the agent, or the agent
+// waiting for its background jobs.
+function paintQuiet(minutes, waiting) {
   const el = $("quiet-bar"); if (!el) return;
-  const on = minutes > 0 && cur?.session?.status === "running";
-  if (!on) { el.innerHTML = ""; return; }
-  if (el.dataset.m === String(minutes) && el.innerHTML) return;
-  el.dataset.m = String(minutes);
+  const jobs = Array.isArray(waiting) ? waiting : [];
+  const on = (minutes > 0 || jobs.length > 0) && cur?.session?.status === "running";
+  if (!on) { el.innerHTML = ""; delete el.dataset.m; return; }
+  const sig = `${minutes}|${jobs.join("\n")}`;
+  if (el.dataset.m === sig && el.innerHTML) return;
+  el.dataset.m = sig;
+  if (jobs.length) {
+    el.innerHTML = `<div class="banner info" role="status"><div class="msg"><b>Waiting for ${jobs.length === 1 ? "a background job" : `${num(jobs.length)} background jobs`} to finish${minutes > 0 ? ` (${num(minutes)}+ minutes so far)` : ""}.</b>
+      The agent picks up again by itself as soon as ${jobs.length === 1 ? "it ends" : "they end"}. Stop ends the run now and cancels ${jobs.length === 1 ? "it" : "them"}.
+      ${jobs.map((j) => `<div class="mono job">${esc(j)}</div>`).join("")}</div></div>`;
+    return;
+  }
   el.innerHTML = `<div class="banner warn" role="status"><div class="msg"><b>No word from the agent for ${num(minutes)} minutes.</b>
     Usually the model provider is slow or not answering. The engine gives up on a silent model call after 15 minutes and
     retries it up to 4 times, then the run ends with an error. Press Stop if you'd rather not wait.</div></div>`;
@@ -1097,7 +1106,12 @@ function describe(e) {
   if (t === "guard.drift") return ["warn", `<b>${num(p.calls)} tool calls with nothing recorded</b> — told the agent to take stock and pick the next lead`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
   if (t === "guard.question") return ["warn", `<b>Asked a question</b>${p.title ? ` “${esc(short(p.title, 200))}”` : ""} — nobody answers during a run; told to decide and carry on`];
-  if (t === "guard.quiet") return ["warn", `<b>No word from the agent for ${num(p.minutes)} min</b> — it may be waiting on the model provider`];
+  if (t === "guard.quiet") return p.jobs?.length
+    ? ["wait", `Still waiting for ${plural(p.jobs.length, "background job")} after ${num(p.minutes)} min <span class="cmd"><span class="mono">${esc(short(p.jobs[0], 200))}</span></span>`]
+    : ["warn", `<b>No word from the agent for ${num(p.minutes)} min</b> — it may be waiting on the model provider`];
+  if (t === "run.waiting") return ["wait", `<b>Waiting for ${plural(p.count || p.jobs?.length || 1, "background job")}</b> — the agent ended its turn and picks up again by itself when ${(p.count || 1) === 1 ? "it finishes" : "they finish"}${p.jobs?.length ? ` <span class="cmd"><span class="mono">${esc(short(p.jobs[0], 200))}</span></span>` : ""}`];
+  if (t === "run.resumed") return ["wait", p.nudged ? "Background work finished — told the agent to carry on" : "Background work finished — the agent picked up again"];
+  if (t === "run.continue") return ["warn", `<b>The agent stopped to report</b> — nobody answers during a run, so it was told to carry on, or to reply DONE if the scope is covered`];
   if (t === "guard.error") return ["err", `Couldn't reach the agent: ${esc(short(p.error || "", 200))}`];
   if (t === "model.retry") return ["warn", `Model call failed, retrying${p.attempt ? ` (attempt ${num(p.attempt)})` : ""}${p.error ? `: ${esc(short(p.error, 160))}` : ""}`];
   return ["", `<span class="mono">${esc(t)}</span> <span class="mono">${esc(short(p, 100))}</span>`];
@@ -1120,6 +1134,8 @@ function toolLabel(tool, input) {
   if (t === "write" || t === "edit") return "Write a file";
   if (t === "grep" || t === "glob") return "Search files";
   if (t === "webfetch") return "Fetch a page";
+  if (t === "wait") return "Wait for a background job";
+  if (t === "execute") return /\btools\.operator\./.test(String(input?.code || "")) ? "Record work" : "Run a script";
   const cmd = typeof input?.command === "string" ? input.command : typeof input?.cmd === "string" ? input.cmd : "";
   if (!cmd) return tool || "Tool call";
   // first real program: skip env assignments and wrappers like sudo/timeout/env
@@ -1133,7 +1149,8 @@ function toolLabel(tool, input) {
 
 function toolArgs(input) {
   if (typeof input !== "object" || !input) return String(input ?? "");
-  const pick = input.command ?? input.cmd ?? input.url ?? input.filePath ?? input.path ?? input.pattern ?? input.query;
+  const pick = input.command ?? input.cmd ?? input.url ?? input.filePath ?? input.path ?? input.pattern ?? input.query
+    ?? (typeof input.code === "string" ? input.code.replace(/\s+/g, " ").trim() : undefined);
   const s = typeof pick === "string" ? pick
     : Object.entries(input).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(" ");
   return s.length > 400 ? s.slice(0, 400) + "…" : s;

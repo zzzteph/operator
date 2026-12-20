@@ -42,6 +42,21 @@ docker run -d -p 8080:8080 \
   ghcr.io/zzzteph/operator:latest
 ```
 
+### DNS
+
+The container uses Docker's resolver, which forwards to whatever your host uses. That is often
+a home router, and mass resolution by the scanners (`dnsx` over a few thousand subdomains,
+`nuclei` at high concurrency) can overwhelm it. The symptom is `EAI_AGAIN` / "can't reach" errors
+for the model's API host in the feed as model retries, because the model lookups fail too.
+Point the container at a public resolver:
+
+```bash
+docker run ... --dns 1.1.1.1 --dns 8.8.8.8 ghcr.io/zzzteph/operator:latest
+```
+
+In Compose that's `dns: [1.1.1.1, 8.8.8.8]` on the service. If targets only resolve on an
+internal DNS server, list that one instead.
+
 ---
 
 ## Authentication
@@ -114,6 +129,13 @@ tokens and steps — in its header. Tokens count every model call, sub-agents in
 the dollar figure is those tokens at the profile's price (see Profiles below). You watch that and press **Stop** when you've seen
 enough; Stop ends the run immediately. (You keep the cost in view and decide, rather
 than guessing a cap up front.)
+
+A run ends on its own when the agent replies `DONE` (the briefing asks for that once the
+scope is covered). Ending a turn with a progress report doesn't count: operator tells the
+agent to carry on, and the run ends if it stops again without doing any work in between. While
+background jobs the agent started are still running (a long scan, a sub-agent), the run
+stays open and the session page shows what it's waiting for; the agent picks up again when
+they finish. Stop cancels them.
 
 ### Deleting a session
 

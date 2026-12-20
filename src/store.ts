@@ -528,6 +528,20 @@ export function quietMinutes(sessionId: string, lastEventId: number): number {
   if (r?.type !== "guard.quiet") return 0;
   try { return Number(JSON.parse(r.payload_json).minutes) || 0; } catch { return 0; }
 }
+// What the recorder writes when the agent records its work (any way it calls the recorder).
+const RECORD_TYPES = ["hypothesis.create", "hypothesis.update", "finding.record", "chain.record", "asset.record", "note", "screenshot.attach", "http.exchange"];
+/** Id of the newest event the agent recorded through the recorder, 0 if none. */
+export function lastRecordId(sessionId: string): number {
+  return ((open().query(`SELECT MAX(id) n FROM events WHERE session_id=? AND type IN (${RECORD_TYPES.map(() => "?").join(",")})`)
+    .get(sessionId, ...RECORD_TYPES) as { n: number | null }).n) ?? 0;
+}
+/** The background jobs the agent is waiting on, when that is the latest thing in the run. */
+export function waitingOn(sessionId: string, lastEventId: number): string[] {
+  if (!lastEventId) return [];
+  const r = open().query(`SELECT type, payload_json FROM events WHERE id=? AND session_id=?`).get(lastEventId, sessionId) as { type: string; payload_json: string } | null;
+  if (r?.type !== "run.waiting" && r?.type !== "guard.quiet") return [];
+  try { const j = JSON.parse(r.payload_json).jobs; return Array.isArray(j) ? j.map(String) : []; } catch { return []; }
+}
 export function lastEventId(sessionId: string): number {
   return ((open().query(`SELECT MAX(id) n FROM events WHERE session_id=?`).get(sessionId) as { n: number | null }).n) ?? 0;
 }

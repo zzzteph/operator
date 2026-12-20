@@ -343,12 +343,13 @@ const server = Bun.serve({
                 const sess = store.getSession(id);
                 const lastEvent = store.lastEventId(id); // new activity alone (a tool call) must reach the feed too
                 const silentMin = store.quietMinutes(id, lastEvent); // latest event is a long silence → minutes, else 0
+                const waiting = store.waitingOn(id, lastEvent);       // the agent ended its turn until these background jobs finish
                 const c = store.counts(id);
                 const sig = JSON.stringify({ st: sess?.status, cost: sess?.cost_usd, steps: sess?.steps, lastEvent, c });
                 if (sig !== lastSig) {
                   lastSig = sig;
                   quiet = 0;
-                  ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ session: sess, counts: c, lastEvent, quiet: silentMin })}\n\n`));
+                  ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ session: sess, counts: c, lastEvent, quiet: silentMin, waiting })}\n\n`));
                 } else if (++quiet >= 15) {
                   // A comment line every 15s of silence keeps proxies from closing an idle stream.
                   quiet = 0;
