@@ -189,6 +189,11 @@ async function listSessions() {
     <div class="toolbar">
       <label class="search">${I.search}<input class="input" id="s-q" placeholder="Search sessions" aria-label="Search sessions"></label>
       <div class="seg" id="s-seg" role="group" aria-label="Filter by status"></div>
+      <div class="sortgrp show-sm">
+        <label class="help" for="s-sort" style="margin:0">Sort by</label>
+        <div class="select is-small"><select id="s-sort"></select></div>
+        <button class="btn btn-sm" id="s-dir"></button>
+      </div>
     </div>
     <section class="card"><div class="tbl-wrap"><table class="tbl resp">
       <thead id="s-head"></thead><tbody id="s-rows"></tbody></table></div></section>`
@@ -200,7 +205,7 @@ async function listSessions() {
   const st = { q: "", status: "", sort: "created", dir: "desc" };
   const present = SESSION_STATUSES.filter((s) => rows.some((r) => r.status === s));
   const cols = [
-    { k: "title", h: "Session", dir: "asc", v: (s) => s.title.toLowerCase() },
+    { k: "title", h: "Session", label: "Name", dir: "asc", v: (s) => s.title.toLowerCase() },
     { k: "status", h: "Status", dir: "asc", v: (s) => SESSION_STATUSES.indexOf(s.status) },
     { k: "findings", h: "Findings", dir: "desc", v: (s) => { const x = s.summary?.sev || {}; return (x.critical || 0) * 1e9 + (x.high || 0) * 1e6 + (x.medium || 0) * 1e3 + (x.low || 0); } },
     { k: "hyp", h: "Confirmed", dir: "desc", v: (s) => s.summary?.confirmed || 0, right: true },
@@ -212,13 +217,25 @@ async function listSessions() {
     $("s-seg").innerHTML = seg.map(([v, label, n]) => `<button class="${st.status === v ? "on" : ""}" data-v="${v}">${label}<span class="n">${num(n)}</span></button>`).join("");
     $("s-seg").querySelectorAll("button").forEach((b) => (b.onclick = () => { st.status = b.dataset.v; paintSeg(); paint(); }));
   };
+  // On phones the header row is hidden (rows become cards), so a small Sort by control
+  // stands in for it. Both drive the same state and are repainted together.
+  const sortBy = (k) => {
+    const c = cols.find((x) => x.k === k);
+    if (st.sort === c.k) st.dir = st.dir === "asc" ? "desc" : "asc"; else { st.sort = c.k; st.dir = c.dir; }
+    paintHead(); paint();
+  };
+  const paintSort = () => {
+    $("s-sort").value = st.sort;
+    const d = $("s-dir"); d.textContent = st.dir === "asc" ? "↑" : "↓";
+    d.title = d.ariaLabel = st.dir === "asc" ? "Ascending — tap for descending" : "Descending — tap for ascending";
+  };
+  $("s-sort").innerHTML = cols.map((c) => `<option value="${c.k}">${c.label || c.h}</option>`).join("");
+  $("s-sort").onchange = (e) => sortBy(e.target.value);
+  $("s-dir").onclick = () => sortBy(st.sort);
   const paintHead = () => {
+    paintSort();
     $("s-head").innerHTML = `<tr>${cols.map((c) => `<th class="sortable ${st.sort === c.k ? "sorted" : ""} ${c.right ? "right" : ""}" data-k="${c.k}">${c.h}<span class="arr">${st.sort === c.k ? (st.dir === "asc" ? "↑" : "↓") : "↕"}</span></th>`).join("")}</tr>`;
-    $("s-head").querySelectorAll("th").forEach((th) => (th.onclick = () => {
-      const c = cols.find((x) => x.k === th.dataset.k);
-      if (st.sort === c.k) st.dir = st.dir === "asc" ? "desc" : "asc"; else { st.sort = c.k; st.dir = c.dir; }
-      paintHead(); paint();
-    }));
+    $("s-head").querySelectorAll("th").forEach((th) => (th.onclick = () => sortBy(th.dataset.k)));
   };
   const paint = () => {
     const q = st.q.toLowerCase();
@@ -723,7 +740,7 @@ function renderOverview(b) {
           <dt>Model</dt><dd class="mono">${esc(cfg.model || "—")}</dd>
           <dt>Endpoint</dt><dd class="mono">${esc(cfg.baseUrl || "—")}</dd>
           <dt>Key</dt><dd>${cfg.profileId ? "from the chosen profile" : `<span class="mono">OPERATOR_PROVIDER_KEY</span>`}</dd>
-          <dt>Network guard</dt><dd>${cfg.netGuard === false ? "off" : "on — out-of-scope hosts are blocked"}</dd>
+          <dt>Scope enforcement</dt><dd>by the agent's instructions — there is no network-level block yet</dd>
           <dt>MCP servers</dt><dd>${mcp.length ? `<span class="pills">${mcp.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}</dd>
           <dt>Context</dt><dd>${cfg.context ? `${num(cfg.context.length)} characters <button class="btn btn-ghost btn-sm" id="ctx-toggle">Show</button>
             <pre class="code cfg-ctx hidden" id="ctx-body">${esc(cfg.context)}</pre>` : "none"}</dd>

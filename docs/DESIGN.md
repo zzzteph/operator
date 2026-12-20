@@ -179,7 +179,9 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   and the change applies to the running session.** Strictly on scope also means **no
   websearch** — the agent doesn't reach a search engine outside your scope; it
   researches from what's inside the fence.
-- **Network backstop (optional, mode-driven).** An LLM occasionally wanders (a crawled
+- **Network backstop (optional, mode-driven) — not built yet.** Sessions record a
+  `netGuard` flag (on for bug bounty, off for CTF) but nothing enforces it today; scope
+  is held by the agent's instructions alone. The plan: an LLM occasionally wanders (a crawled
   third-party link, a CDN, a redirect to another domain), and this tool holds real
   scanners, so a wrong step scans an unauthorized host. A cheap egress firewall
   (resolve the allowlist — exact hosts + wildcard domains via the vendored eTLD+1
@@ -196,7 +198,8 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   environment or generated and logged) gates the whole UI and API — the tool drives
   real scanners, so it should never be open on a shared network. The session is an
   in-memory token in an HttpOnly cookie.
-- **Secrets.** Context creds/cards/logins live in a per-session **vault**; tools inject
+- **Secrets.** *Today the session context is passed to the agent as plain text in its
+  briefing; the vault below is not built yet.* Planned: context creds/cards/logins live in a per-session **vault**; tools inject
   them by handle at exec time (e.g. the agent says `--role alice`, we substitute the
   real cookie), so raw secrets stay out of the prompt where we can. Caveat stated
   plainly: anything the model must *reason about* can reach the gateway — use **test

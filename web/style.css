@@ -301,8 +301,10 @@ strong { color: var(--text); }
 .tbl .cell-clip > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .url { font-family: var(--mono); font-size: 12.5px; color: var(--text-2); }
 
+.show-sm { display: none !important; }
 @media (max-width: 640px) {
   .hide-sm { display: none; }
+  .show-sm { display: flex !important; }
   /* sessions table becomes a stack of cards on phones */
   .tbl.resp thead { display: none; }
   .tbl.resp tr.row { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--border); }
