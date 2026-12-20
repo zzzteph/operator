@@ -23,7 +23,7 @@ externalised so a human can read it live.
 - opencode owns all pentest strategy. We never script the attack.
 - Live visibility: hypotheses, findings, chains, screenshots, cost — all updating in real time.
 - Multiple concurrent sessions, each independently configurable and stoppable.
-- Per-session config: model, LLM gateway, MCP servers, scope, context, goal, budget.
+- Per-session config: model, LLM gateway, MCP servers, scope, context, goal.
 
 **Non-goals**
 - Not a workflow engine. No wired step graphs (that's boxcutter's `serve`; this is the opposite).
@@ -49,10 +49,10 @@ externalised so a human can read it live.
         └────────────────┘          └──────────────────┘
 ```
 
-- **operator** owns only the dumb guardrails (scope gate, budget cap, kill
-  switch) and the observability. Inside the fence, the agent is free.
+- **operator** owns only the dumb guardrails (scope gate, kill switch) and the
+  observability — including the live spend meter. Inside the fence, the agent is free.
 - **opencode** owns what to test, in what order, how to chain, when to drop a
-  dead lead, how to spend its budget. This is the intelligence. It also **writes
+  dead lead. This is the intelligence. It also **writes
   its own tooling** for anything mechanical, so we pre-build as little as possible.
 - **The hands** are not boxcutter's image. We **install the upstream binaries**
   ourselves and **vendor a small library of reused boxcutter code** (§5.1). No
@@ -121,7 +121,7 @@ Nothing else from boxcutter is bundled — not the image, not the Python wrapper
 Session
   id, title, status(running|stopped|done|error|killed)
   config: { model, gateway{baseUrl,key?}, mcpServers[], goalKind(ctf|bugbounty),
-            goalText, scope{entries[]}, context(vaultRef), budget{maxUsd,maxTokens,maxSteps,maxWallclock} }
+            goalText, scope{entries[]}, context(vaultRef) }
   // scope.entries: each is a domain (= that domain + all subdomains/paths), host, url, or CIDR.
   // User-declared, strict, editable mid-session. No websearch (off-scope by definition).
   cost: { usd, tokensIn, tokensOut, steps }, createdAt, startedAt, endedAt
@@ -150,12 +150,12 @@ Store: SQLite via Bun (`bun:sqlite`). The UI tails these tables live (SSE/WS).
 ## 7. Session lifecycle
 
 1. **Configure** (UI form): model, gateway, MCP servers, scope hosts, goal
-   kind + text, context (creds/cards/logins), budget caps.
+   kind + text, context (creds/cards/logins).
 2. **Start**: generate workspace + `opencode.jsonc`, `sessions.create`,
    `sessions.prompt` with the seed (goal + scope + "use the recorder tools").
 3. **Run**: stream events → persist → UI updates. Agent proposes/tests
    hypotheses, records findings/chains/screenshots, optimises its own actions.
-4. **Guard**: after each step, check budget; scope gate refuses off-scope targets.
+4. **Guard**: scope gate refuses off-scope targets; spend is recorded and shown live.
 5. **Stop**: user hits Stop → `AbortSignal` → session ends, child procs killed.
 
 ## 8. Guardrails (bound the agent, never steer it)
@@ -178,8 +178,9 @@ Store: SQLite via Bun (`bun:sqlite`). The UI tails these tables live (SSE/WS).
   inside scope. Default: **off for CTF** (single target, no collateral),
   **on for bug-bounty / real environments** (where a miss hits a real third
   party). Configurable per session.
-- **Budget cap.** Hard stop at max USD / tokens / steps / wall-clock, checked
-  against opencode's usage after each step. Auto-stop on breach.
+- **Spend is visible, not capped.** There are no preset budget limits. opencode's
+  per-session cost, tokens and step count are recorded after each step and shown
+  live, so you watch what a run is spending and hit Stop when you've seen enough.
 - **Kill switch.** Stop aborts the session and reaps child processes. (The
   container runs `tini` as PID 1 for reaping — inherited from boxcutter.)
 - **Secrets.** Context creds/cards/logins live in a per-session **vault**;

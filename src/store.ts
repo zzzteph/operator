@@ -18,7 +18,7 @@ export interface SessionRow {
   goal_kind: "ctf" | "bugbounty";
   goal_text: string;
   scope_json: string;            // ScopeEntry[]
-  config_json: string;           // model, gateway(no secret), budget, netGuard
+  config_json: string;           // model, gateway(no secret), netGuard, mcp
   cost_usd: number;
   tokens_in: number;
   tokens_out: number;
@@ -58,7 +58,7 @@ function migrate(d: Database) {
   CREATE TABLE IF NOT EXISTS profiles (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
     provider_id TEXT NOT NULL DEFAULT 'operator-llm', base_url TEXT NOT NULL DEFAULT '',
-    goal_kind TEXT NOT NULL DEFAULT 'bugbounty', budget_json TEXT NOT NULL DEFAULT '{}',
+    goal_kind TEXT NOT NULL DEFAULT 'bugbounty',
     created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS findings (
@@ -154,22 +154,22 @@ export function updateHypothesis(id: string, status?: HypothesisStatus, evidence
     .run(status ?? null, confidence ?? null, JSON.stringify(ev), now(), id);
 }
 
-// ---- profiles: preconfigured model/gateway/budget, chosen when starting a session ----
+// ---- profiles: preconfigured model/gateway/type + MCP, chosen when starting a session ----
 export interface ProfileRow {
   id: string; name: string; model: string; provider_id: string; base_url: string;
-  goal_kind: string; budget_json: string; mcp_json: string; created_at: number;
+  goal_kind: string; mcp_json: string; created_at: number;
 }
 export function listProfiles(): ProfileRow[] {
   return open().query(`SELECT * FROM profiles ORDER BY name`).all() as ProfileRow[];
 }
 export function createProfile(p: {
-  name: string; model: string; providerID?: string; baseUrl: string; goalKind?: string; budget?: unknown; mcp?: unknown;
+  name: string; model: string; providerID?: string; baseUrl: string; goalKind?: string; mcp?: unknown;
 }): string {
   const id = uid("prof");
-  open().query(`INSERT INTO profiles (id,name,model,provider_id,base_url,goal_kind,budget_json,mcp_json,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?)`)
+  open().query(`INSERT INTO profiles (id,name,model,provider_id,base_url,goal_kind,mcp_json,created_at)
+                VALUES (?,?,?,?,?,?,?,?)`)
     .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.baseUrl, p.goalKind ?? "bugbounty",
-         JSON.stringify(p.budget ?? {}), JSON.stringify(p.mcp ?? []), now());
+         JSON.stringify(p.mcp ?? []), now());
   return id;
 }
 export function deleteProfile(id: string) { open().query(`DELETE FROM profiles WHERE id=?`).run(id); }

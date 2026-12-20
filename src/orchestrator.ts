@@ -3,8 +3,8 @@
  * per-session opencode config (an OpenAI-compatible provider, so Chinese
  * endpoints like DeepSeek/Qwen/GLM/Kimi work by base URL + model id), connects
  * the recorder MCP, seeds the briefing, then streams opencode's events into the
- * store: cost, tool calls, findings-via-recorder, done/failed. It enforces the
- * budget cap and gives the UI a Stop (AbortController).
+ * store: cost, tool calls, findings-via-recorder, done/failed. Spend is recorded
+ * and shown live; the UI's Stop (AbortController) is how a run ends early.
  *
  * The agent decides everything about the pentest. We only brief it, bound it,
  * and record what it reports. Needs a configured model/provider to run; without
@@ -62,7 +62,7 @@ export async function start(id: string): Promise<void> {
   if (running.has(id)) return;
   const s = store.getSession(id);
   if (!s) throw new Error("no such session");
-  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; budget?: any; mcp?: McpServer[] };
+  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; mcp?: McpServer[] };
   if (!cfg.model || !cfg.baseUrl) throw new Error("no model/provider configured");
 
   const apiKey = process.env[`OPERATOR_KEY_${id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
@@ -130,15 +130,9 @@ export async function start(id: string): Promise<void> {
           const cost = Number(e?.properties?.cost ?? e?.properties?.usage?.cost ?? s.cost_usd) || 0;
           const tin = Number(e?.properties?.tokens?.input ?? 0) || 0;
           const tout = Number(e?.properties?.tokens?.output ?? 0) || 0;
+          // Spend is recorded and shown live in the UI; there are no preset caps.
+          // The operator watches the running cost and presses Stop when they've seen enough.
           store.addCost(id, cost, tin, tout);
-          const b = cfg.budget ?? {};
-          const cur = store.getSession(id)!;
-          if ((b.maxUsd && cost >= b.maxUsd) || (b.maxTokens && tin + tout >= b.maxTokens) ||
-              (b.maxSteps && cur.steps >= b.maxSteps)) {
-            store.logEvent(id, "budget.exceeded", { cost, steps: cur.steps });
-            await stop(id, "budget");
-            return;
-          }
         } else if (type.startsWith("session.tool")) {
           store.bumpSteps(id);
           store.logEvent(id, type, e?.properties ?? {}, e?.properties?.tool);
@@ -167,5 +161,5 @@ export async function stop(id: string, reason = "user"): Promise<void> {
   try { await r.host.close?.(); } catch {}
   store.logEvent(id, "stopped", { reason });
   const s = store.getSession(id);
-  if (s && s.status === "running") store.setStatus(id, reason === "budget" ? "stopped" : "stopped");
+  if (s && s.status === "running") store.setStatus(id, "stopped");
 }

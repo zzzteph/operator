@@ -79,14 +79,14 @@ const server = Bun.serve({
 
       if (p === "/api/sessions" && req.method === "GET") return json(store.listSessions());
 
-      // ---- profiles: preconfigured model/gateway/budget ----
+      // ---- profiles: preconfigured model/gateway/type + MCP ----
       if (p === "/api/profiles" && req.method === "GET") return json(store.listProfiles());
       if (p === "/api/profiles" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;
         if (!b.name) return bad("profile name is required");
         const id = store.createProfile({
           name: b.name, model: b.model ?? "", providerID: b.providerID ?? "operator-llm",
-          baseUrl: b.baseUrl ?? "", goalKind: b.goalKind ?? "bugbounty", budget: b.budget ?? {},
+          baseUrl: b.baseUrl ?? "", goalKind: b.goalKind ?? "bugbounty",
           mcp: normalizeMcp(b.mcp),
         });
         return json({ id });
@@ -120,7 +120,7 @@ const server = Bun.serve({
         const scope = parseScope(b.scope ?? []);
         // config_json never stores the API key — only non-secret shape.
         const config = { model: b.model ?? "", providerID: b.providerID ?? "openai-compatible",
-                         baseUrl: b.baseUrl ?? "", budget: b.budget ?? {}, netGuard: b.netGuard ?? (b.goalKind !== "ctf"),
+                         baseUrl: b.baseUrl ?? "", netGuard: b.netGuard ?? (b.goalKind !== "ctf"),
                          mcp: normalizeMcp(b.mcp) };
         const id = store.createSession({
           title: b.title, goalKind: b.goalKind === "ctf" ? "ctf" : "bugbounty",

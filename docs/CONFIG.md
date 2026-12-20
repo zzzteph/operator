@@ -4,9 +4,9 @@ Everything you can set, in one place. Three layers:
 
 1. **Environment** — where the server stores data and finds the model key. Set once
    on the container.
-2. **Per session** — the target, the model, the budget, and any extra tools. Set in
+2. **Per session** — the target, the model, and any extra tools. Set in
    the New session form (or the API) each time you start a run.
-3. **Profiles** — save a model + budget + tools once, pick it when you start a
+3. **Profiles** — save a model + tools once, pick it when you start a
    session so you don't retype it.
 
 The model API key is the only secret, and it never lives in the database or reaches
@@ -51,8 +51,6 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 | **Scope** | one entry per line | The agent's hard boundary — see below. |
 | **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. |
 | **Model id** | `deepseek-chat` | The model name that endpoint serves. |
-| **Max $** | `5` | Stop the run when cost reaches this. |
-| **Max steps** | `200` | Stop the run after this many tool steps. |
 | **MCP servers** | optional | Extra tools for this run — see below. |
 
 ### Scope
@@ -70,11 +68,12 @@ Scope is the agent's primary rule: the briefing tells it to touch nothing outsid
 list. You can edit scope mid-run from the session header — it takes effect for the
 agent's next decisions.
 
-### Budget
+### Spend and stopping
 
-`Max $` and `Max steps` are hard caps. The orchestrator also understands a
-`maxTokens` cap over the API. When any cap is hit the run stops itself and the session
-is marked stopped.
+There are no preset budget caps. Each session shows, live, what it has spent — cost,
+tokens and steps — in its header. You watch that and press **Stop** when you've seen
+enough; Stop ends the run immediately. (You keep the cost in view and decide, rather
+than guessing a cap up front.)
 
 ### The model key
 
@@ -85,14 +84,14 @@ You never type it in the UI. Set `OPERATOR_PROVIDER_KEY` on the container (or
 
 ## Profiles
 
-A profile is a saved **model endpoint + model id + type + budget + MCP servers**. Set
-one up on the Profiles page; then on New session you pick it and every field fills in
-(still editable). Nothing secret is stored — just the shape of the run.
+A profile is a saved **model endpoint + model id + type + MCP servers**. Set one up on
+the Profiles page; then on New session you pick it and every field fills in (still
+editable). Nothing secret is stored — just the shape of the run.
 
 Good for the models you reach for often, e.g. one profile per provider:
 
-- `DeepSeek · cheap` → `https://api.deepseek.com/v1`, `deepseek-chat`, $5 / 200 steps
-- `Qwen · deep` → `https://dashscope.aliyun.com/compatible-mode/v1`, `qwen-max`, $20 / 600 steps
+- `DeepSeek · cheap` → `https://api.deepseek.com/v1`, `deepseek-chat`
+- `Qwen · deep` → `https://dashscope.aliyun.com/compatible-mode/v1`, `qwen-max`
 
 ---
 

@@ -41,7 +41,7 @@ If an endpoint does not report a dollar cost, the session meter shows tokens ins
 ## A session
 
 1. **New session.** A title and a goal in plain words — "find and chain vulns on the in-scope apps".
-   Pick a saved profile and the model and budget fill in for you.
+   Pick a saved profile and the model fills in for you.
 2. **Scope,** one entry per line. A domain covers all of its subdomains; hosts, URLs and CIDRs
    work too. The agent stays inside it, and you can change it while it runs.
 3. **CTF or bug bounty,** then **Start.**
@@ -62,15 +62,16 @@ their panel instead of breaking the layout.
 
 ## Profiles and extra tools
 
-Save the models you use as **profiles** — a model endpoint, a type and a budget — and pick one
+Save the models you use as **profiles** — a model endpoint and a type — and pick one
 when you start a session instead of retyping it. You can also attach **MCP servers** to a run,
 local (a command) or remote (a URL), to hand the agent more tools. Full list of knobs is in
 [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Stop and cost
 
-Each session shows what it has spent and how many steps it has taken. **Stop** ends it right away.
-Set a maximum spend or step count when you create it and it stops itself when it gets there.
+Each session shows what it has spent and how many tokens and steps it has taken, live, as it
+runs. You keep an eye on that and press **Stop** when you've seen enough — it ends the run right
+away. There are no preset caps to guess up front; you watch the spend and decide.
 
 ## Authorization
 

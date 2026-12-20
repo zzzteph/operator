@@ -58,7 +58,7 @@ async function newSession() {
     <div class="field"><label class="label">Profile</label>
       <div class="is-flex" style="gap:.5rem;align-items:center">
         <div class="select is-fullwidth"><select id="f-profile">
-          <option value="">— choose a profile to prefill model, type & budget —</option>
+          <option value="">— choose a profile to prefill model & type —</option>
           ${profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
         </select></div>
         <a class="button is-light" href="#/profiles">Manage</a>
@@ -83,10 +83,6 @@ async function newSession() {
       <div class="control is-expanded"><input class="input mono" id="f-model" placeholder="deepseek-chat"></div>
     </div>
     <p class="help">The API key is set in the environment (OPERATOR_PROVIDER_KEY), never stored here or sent to the browser.</p>
-    <div class="field is-grouped mt-3">
-      <div class="control"><label class="label is-small">Max $</label><input class="input is-small" id="f-usd" type="number" step="0.5" placeholder="5"></div>
-      <div class="control"><label class="label is-small">Max steps</label><input class="input is-small" id="f-steps" type="number" placeholder="200"></div>
-    </div>
     <hr>
     <p class="label">Extra MCP servers <span class="muted">(optional — give the agent more tools for this run)</span></p>
     <div id="f-mcp" class="mcp-editor"></div>
@@ -99,12 +95,9 @@ async function newSession() {
   document.getElementById("f-profile").onchange = (e) => {
     const p = profiles.find((x) => x.id === e.target.value);
     if (!p) return;
-    const b = JSON.parse(p.budget_json || "{}");
     document.getElementById("f-base").value = p.base_url || "";
     document.getElementById("f-model").value = p.model || "";
     document.getElementById("f-kind").value = p.goal_kind || "bugbounty";
-    document.getElementById("f-usd").value = b.maxUsd ?? "";
-    document.getElementById("f-steps").value = b.maxSteps ?? "";
     mcp.set(JSON.parse(p.mcp_json || "[]"));
   };
   document.getElementById("f-go").onclick = async () => {
@@ -113,7 +106,6 @@ async function newSession() {
         title: val("f-title"), goalText: val("f-goal"), goalKind: val("f-kind"),
         scope: val("f-scope").split("\n").map((x) => x.trim()).filter(Boolean),
         baseUrl: val("f-base"), model: val("f-model"),
-        budget: { maxUsd: +val("f-usd") || undefined, maxSteps: +val("f-steps") || undefined },
         mcp: mcp.get(),
       };
       const { id } = await api("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -171,7 +163,7 @@ async function profilesView() {
   <div class="is-flex is-justify-content-space-between is-align-items-center">
     <h1 class="title is-4 mb-0">Profiles</h1><a href="#/new" class="muted">new session →</a>
   </div>
-  <p class="muted mt-1 mb-4">A profile is a saved model + type + budget. Set one up here and picking it when you start a session fills the rest in.</p>
+  <p class="muted mt-1 mb-4">A profile is a saved model + type + MCP servers. Set one up here and picking it when you start a session fills the rest in.</p>
   <div class="columns">
     <div class="column is-7">
       <div id="prof-list"></div>
@@ -184,10 +176,6 @@ async function profilesView() {
         <div class="field"><input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
         <div class="field"><div class="select is-fullwidth"><select id="p-kind">
           <option value="bugbounty">bug bounty</option><option value="ctf">CTF</option></select></div></div>
-        <div class="field is-grouped">
-          <div class="control"><input class="input is-small" id="p-usd" type="number" step="0.5" placeholder="max $"></div>
-          <div class="control"><input class="input is-small" id="p-steps" type="number" placeholder="max steps"></div>
-        </div>
         <p class="label is-small mt-2">MCP servers <span class="muted">(optional)</span></p>
         <div id="p-mcp" class="mcp-editor"></div>
         <button class="button is-link is-small mt-3" id="p-save">Save profile</button>
@@ -199,13 +187,11 @@ async function profilesView() {
   const mcp = mcpEditor("p-mcp");
   const paint = (rows) => {
     list.innerHTML = rows.length ? rows.map((p) => {
-      const b = JSON.parse(p.budget_json || "{}");
       const servers = JSON.parse(p.mcp_json || "[]");
-      const cap = [b.maxUsd ? "$" + b.maxUsd : null, b.maxSteps ? b.maxSteps + " steps" : null].filter(Boolean).join(" · ") || "no cap";
       const mcpNote = servers.length ? ` · ${servers.length} MCP` : "";
       return `<div class="hpanel"><div class="hpanel-head" style="cursor:default">
         <div class="hp-main"><div class="hp-title">${esc(p.name)}</div>
-          <div class="hp-peek">${esc(p.model) || "<span class='muted'>no model set</span>"} · ${esc(p.goal_kind)} · ${cap}${mcpNote}</div>
+          <div class="hp-peek">${esc(p.model) || "<span class='muted'>no model set</span>"} · ${esc(p.goal_kind)}${mcpNote}</div>
           <div class="hp-peek mono">${esc(p.base_url) || "<span class='muted'>no endpoint</span>"}</div></div>
         <button class="button is-small is-light del" data-id="${p.id}">Delete</button></div></div>`;
     }).join("") : `<p class="muted">No profiles yet.</p>`;
@@ -219,12 +205,11 @@ async function profilesView() {
     try {
       const body = {
         name: val("p-name"), baseUrl: val("p-base"), model: val("p-model"), goalKind: val("p-kind"),
-        budget: { maxUsd: +val("p-usd") || undefined, maxSteps: +val("p-steps") || undefined },
         mcp: mcp.get(),
       };
       if (!body.name) throw new Error("name is required");
       await api("/api/profiles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      ["p-name", "p-base", "p-model", "p-usd", "p-steps"].forEach((id) => (document.getElementById(id).value = ""));
+      ["p-name", "p-base", "p-model"].forEach((id) => (document.getElementById(id).value = ""));
       mcp.set([]);
       paint(await api("/api/profiles"));
     } catch (e) { document.getElementById("p-err").textContent = e.message; }
