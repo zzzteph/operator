@@ -156,7 +156,6 @@ function sevCounts(sev) {
 }
 const statusPill = (s) => `<span class="pill st-${esc(s)}"><span class="dot"></span>${esc(s)}</span>`;
 const sevPill = (s) => `<span class="pill sq sev-${esc(s)}">${esc(s)}</span>`;
-const kindLabel = (k) => (k === "ctf" ? "CTF" : "Bug bounty");
 
 async function listSessions() {
   markNav("sessions"); page();
@@ -245,7 +244,7 @@ async function listSessions() {
     $("s-rows").innerHTML = list.map((s) => `
       <tr class="row" data-id="${esc(s.id)}" tabindex="0">
         <td class="title-cell"><span class="clamp2" title="${esc(s.title)}">${esc(s.title)}</span>
-          <span class="sub break">${kindLabel(s.goal_kind)} · ${esc(s.goal_text.slice(0, 110))}</span></td>
+          <span class="sub break">${esc(s.goal_text.slice(0, 120))}</span></td>
         <td>${statusPill(s.status)}</td>
         <td>${sevCounts(s.summary?.sev)}</td>
         <td class="right num" data-l="Confirmed">${num(s.summary?.confirmed)}<span class="muted"> / ${num(s.summary?.hyp)}</span></td>
@@ -305,17 +304,13 @@ async function newSession() {
   <section class="card step-card">
     <div class="card-head"><span class="step-no">2</span><h2 class="card-title">Target</h2></div>
     <div class="card-body">
-      <div class="field-row">
-        <div class="field"><label class="label" for="f-title">Title</label>
-          <input class="input" id="f-title" placeholder="acme bug bounty"></div>
-        <div class="field"><label class="label" for="f-kind">Type</label>
-          <div class="select is-fullwidth"><select id="f-kind"><option value="bugbounty">Bug bounty</option><option value="ctf">CTF</option></select></div></div>
-      </div>
+      <div class="field"><label class="label" for="f-title">Title</label>
+        <input class="input" id="f-title" placeholder="acme external"></div>
       <div class="field"><label class="label" for="f-goal">Goal</label>
         <textarea class="textarea" id="f-goal" rows="2" placeholder="Find and chain vulnerabilities in the in-scope apps."></textarea></div>
-      <div class="field"><label class="label" for="f-scope">Scope <span class="opt">— one per line; a domain covers all its subdomains</span></label>
-        <textarea class="textarea mono" id="f-scope" rows="4" placeholder="example.com&#10;api.example.com&#10;10.0.0.0/24"></textarea>
-        <p class="help">The agent treats scope as a hard rule and won't touch anything outside it.</p></div>
+      <div class="field"><label class="label" for="f-scope">Scope <span class="opt">— the assets it may touch, one per line</span></label>
+        <textarea class="textarea mono" id="f-scope" rows="5" placeholder="example.com&#10;10.10.11.5&#10;10.0.0.0/24&#10;https://app.example.com/api"></textarea>
+        <p class="help">Domains (with all their subdomains), single hosts or IPs, CIDR ranges and URLs. The agent treats this list as a hard rule; what goes on it is up to you.</p></div>
     </div>
   </section>
 
@@ -364,7 +359,7 @@ async function newSession() {
     const btn = $("f-go"); busy(btn, true);
     try {
       const { id } = await api("/api/sessions", json("POST", {
-        title: val("f-title"), goalText: val("f-goal"), goalKind: val("f-kind"), scope,
+        title: val("f-title"), goalText: val("f-goal"), scope,
         profileId: val("f-profile") || undefined, context: $("f-context").value,
         baseUrl: val("f-base"), model: val("f-model"), mcp: mcp.get(),
       }));
@@ -602,7 +597,6 @@ function paintHeader() {
   let cfg = {}; try { cfg = JSON.parse(s.config_json || "{}"); } catch {}
   const scope = JSON.parse(s.scope_json || "[]");
   $("s-sub").innerHTML = [
-    `<span>${kindLabel(s.goal_kind)}</span>`,
     cfg.model ? `<span class="mono">${esc(cfg.model)}</span>` : `<span class="muted">no model set</span>`,
     `<span>${plural(scope.length, "target")} in scope</span>`,
     `<span title="${esc(stamp(s.created_at))}">created ${rel(s.created_at)}</span>`,

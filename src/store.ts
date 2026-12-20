@@ -15,10 +15,9 @@ export interface SessionRow {
   id: string;
   title: string;
   status: SessionStatus;
-  goal_kind: "ctf" | "bugbounty";
   goal_text: string;
   scope_json: string;            // ScopeEntry[]
-  config_json: string;           // model, gateway(no secret), netGuard, mcp
+  config_json: string;           // model, endpoint (no secret), context, profileId, mcp
   cost_usd: number;
   tokens_in: number;
   tokens_out: number;
@@ -43,7 +42,7 @@ function migrate(d: Database) {
   d.exec(`
   CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
-    goal_kind TEXT NOT NULL, goal_text TEXT NOT NULL, scope_json TEXT NOT NULL,
+    goal_text TEXT NOT NULL, scope_json TEXT NOT NULL,
     config_json TEXT NOT NULL, cost_usd REAL NOT NULL DEFAULT 0,
     tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
     steps INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
@@ -58,7 +57,6 @@ function migrate(d: Database) {
   CREATE TABLE IF NOT EXISTS profiles (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
     provider_id TEXT NOT NULL DEFAULT 'operator-llm', base_url TEXT NOT NULL DEFAULT '',
-    goal_kind TEXT NOT NULL DEFAULT 'bugbounty',
     created_at INTEGER NOT NULL
   );
   -- API keys and other per-ref secrets. A ref is a profile id or a session id. These
@@ -101,6 +99,10 @@ function migrate(d: Database) {
   try { d.exec("ALTER TABLE profiles ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'custom'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN verified_at INTEGER"); } catch { /* already present */ }
+  // There used to be a session type (bug bounty / CTF). A session is now just a goal and
+  // a scope, so the column goes; older databases drop it here.
+  try { d.exec("ALTER TABLE sessions DROP COLUMN goal_kind"); } catch { /* already gone */ }
+  try { d.exec("ALTER TABLE profiles DROP COLUMN goal_kind"); } catch { /* already gone */ }
 }
 
 // ---- secrets: server-only. value is never serialized to the browser. ----
@@ -123,14 +125,14 @@ export const uid = (p: string) => `${p}_${now().toString(36)}${Math.random().toS
 
 // ---- sessions ----
 export function createSession(s: {
-  title: string; goalKind: "ctf" | "bugbounty"; goalText: string;
+  title: string; goalText: string;
   scopeJson: string; configJson: string;
 }): string {
   const d = open();
   const id = uid("sess");
-  d.query(`INSERT INTO sessions (id,title,status,goal_kind,goal_text,scope_json,config_json,created_at)
-           VALUES (?,?,?,?,?,?,?,?)`)
-    .run(id, s.title, "configuring", s.goalKind, s.goalText, s.scopeJson, s.configJson, now());
+  d.query(`INSERT INTO sessions (id,title,status,goal_text,scope_json,config_json,created_at)
+           VALUES (?,?,?,?,?,?,?)`)
+    .run(id, s.title, "configuring", s.goalText, s.scopeJson, s.configJson, now());
   return id;
 }
 export function setStatus(id: string, status: SessionStatus, error?: string) {
@@ -197,7 +199,7 @@ export function updateHypothesis(id: string, status?: HypothesisStatus, evidence
 // never reaches the browser. ----
 export interface ProfileRow {
   id: string; name: string; model: string; provider_id: string; provider_type: string;
-  base_url: string; goal_kind: string; mcp_json: string; verified_at: number | null; created_at: number;
+  base_url: string; mcp_json: string; verified_at: number | null; created_at: number;
 }
 export function listProfiles(): ProfileRow[] {
   return open().query(`SELECT * FROM profiles ORDER BY name`).all() as ProfileRow[];
@@ -207,13 +209,13 @@ export function getProfile(id: string): ProfileRow | null {
 }
 export function createProfile(p: {
   name: string; model: string; providerID?: string; providerType?: string; baseUrl: string;
-  goalKind?: string; mcp?: unknown; apiKey?: string; verifiedAt?: number | null;
+  mcp?: unknown; apiKey?: string; verifiedAt?: number | null;
 }): string {
   const id = uid("prof");
-  open().query(`INSERT INTO profiles (id,name,model,provider_id,provider_type,base_url,goal_kind,mcp_json,verified_at,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)`)
+  open().query(`INSERT INTO profiles (id,name,model,provider_id,provider_type,base_url,mcp_json,verified_at,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)`)
     .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.providerType ?? "custom", p.baseUrl,
-         p.goalKind ?? "bugbounty", JSON.stringify(p.mcp ?? []), p.verifiedAt ?? null, now());
+         JSON.stringify(p.mcp ?? []), p.verifiedAt ?? null, now());
   if (p.apiKey) setSecret(id, p.apiKey);
   return id;
 }

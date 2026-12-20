@@ -9,8 +9,9 @@ Everything shows up on one screen: each hypothesis it forms, whether it confirme
 the findings it stands behind, the endpoints it turned up, and the chains it built. You can stop
 it at any point, run several at once, and see what each one is spending.
 
-It is for authorized testing only: your own systems, a client engagement with a signed scope, or
-a CTF.
+It is for authorized testing only: your own systems, a client engagement with a signed scope, a
+lab, or a CTF. There is one kind of session for all of them. What makes them different is the
+scope you give it, and getting the scope right is your job.
 
 ## Run it
 
@@ -45,11 +46,12 @@ environment.) If an endpoint does not report a dollar cost, the session meter sh
 
 1. **New session.** A title and a goal in plain words — "find and chain vulns on the in-scope apps".
    Pick a saved profile and the model and key come with it.
-2. **Scope,** one entry per line. A domain covers all of its subdomains; hosts, URLs and CIDRs
-   work too. The agent stays inside it, and you can change it while it runs.
+2. **Scope:** the assets it may touch, one per line. A domain covers all of its subdomains;
+   single hosts, IPs, CIDR ranges and URLs work too, so five lab machines are five lines. The
+   agent stays inside the list, and you can change it while it runs.
 3. **Context** (optional) — creds, test cards, logins the agent may use to reach deeper. Use
    throwaway ones.
-4. **CTF or bug bounty,** then **Start.**
+4. **Start.**
 
 From there the session page fills in by itself. The overview has the findings by severity, the
 worst ones at the top, how many hypotheses are proven or dropped, the attack paths, the scope, and

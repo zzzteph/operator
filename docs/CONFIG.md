@@ -70,10 +70,9 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 
 | Field | Example | Notes |
 |---|---|---|
-| **Title** | `acme bug bounty` | Free text, for your own reference. |
+| **Title** | `acme external` | Free text, for your own reference. |
 | **Goal** | `Find and chain vulns on the in-scope apps.` | Goes into the agent's briefing verbatim. |
-| **Type** | `bugbounty` or `ctf` | `ctf` turns the optional network backstop off by default. |
-| **Scope** | one entry per line | The agent's hard boundary — see below. |
+| **Scope** | one entry per line | The assets the agent may touch: domains, hosts/IPs, CIDRs, URLs. Its hard boundary — see below. |
 | **Context** | creds, test cards, logins, notes | Optional. Handed to the agent in its briefing so it can reach deeper (authenticated flows, payment paths). Use throwaway/test credentials. |
 | **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers. Pick one, or fill the model fields by hand. |
 | **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Prefilled from the profile; override if you like. |

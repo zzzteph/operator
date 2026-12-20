@@ -132,7 +132,7 @@ const server = Bun.serve({
         const id = store.createProfile({
           name: b.name, model: b.model ?? "", providerID: "operator-llm",
           providerType: typeof b.providerType === "string" ? b.providerType : "custom",
-          baseUrl: b.baseUrl ?? "", goalKind: b.goalKind ?? "bugbounty",
+          baseUrl: b.baseUrl ?? "",
           mcp: normalizeMcp(b.mcp), apiKey: b.apiKey ? String(b.apiKey) : undefined, verifiedAt,
         });
         return json({ id, verified: verifiedAt != null });
@@ -185,11 +185,9 @@ const server = Bun.serve({
         const mcp = b.mcp != null ? normalizeMcp(b.mcp) : (prof ? normalizeMcp(JSON.parse(prof.mcp_json || "[]")) : []);
         const context = typeof b.context === "string" ? b.context.slice(0, 20000) : "";
         // config_json never stores the API key — only non-secret shape.
-        const config = { model, providerID: "operator-llm", baseUrl, context,
-                         profileId: prof?.id ?? null, netGuard: b.netGuard ?? (b.goalKind !== "ctf"), mcp };
+        const config = { model, providerID: "operator-llm", baseUrl, context, profileId: prof?.id ?? null, mcp };
         const id = store.createSession({
-          title: b.title, goalKind: b.goalKind === "ctf" ? "ctf" : "bugbounty",
-          goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
+          title: b.title, goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
         });
         // Copy the profile's key onto the session so the run uses it (still server-side only).
         if (prof) { const k = store.getSecret(prof.id); if (k) store.setSecret(id, k); }

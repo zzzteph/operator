@@ -38,7 +38,7 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     : "";
   return [
     `You are an authorized penetration tester. This engagement is fully authorized by the asset owner.`,
-    `Goal (${s.goal_kind}): ${s.goal_text}`,
+    `Goal: ${s.goal_text}`,
     ctx,
     ``,
     `STRICT SCOPE — touch nothing outside this list:`,

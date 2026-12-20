@@ -6,8 +6,9 @@
 ## 1. What it is
 
 A web tool that runs an AI model as an autonomous, fully-authorized pentester. You
-give it a **scope** (hosts), **context** (creds, test cards, logins, notes), and a
-**goal** ("treat this as a bug bounty / CTF"). The model decides everything else —
+give it a **scope** (the assets it may touch), **context** (creds, test cards, logins,
+notes), and a **goal** in plain words. There is one kind of session: a bug bounty, a
+client test and a CTF differ only in what you put in scope. The model decides everything else —
 what to probe, how to chain, how to optimise its actions — with a normal shell and a
 set of upstream scanners as its hands. You watch it work in one **session workspace**:
 every attack idea is a hypothesis with a status, a confidence score, its reasoning
@@ -125,7 +126,7 @@ Everything mechanical beyond that, the model writes for the task in front of it.
 ```
 Session
   id, title, status(configuring|running|stopped|done|error)
-  config: { model, gateway{baseUrl,key?}, mcpServers[], goalKind(ctf|bugbounty),
+  config: { model, gateway{baseUrl,key?}, mcpServers[],
             goalText, scope{entries[]}, context(vaultRef) }
   // scope.entries: each is a domain (= that domain + all subdomains/paths), host, url, or CIDR.
   // User-declared, strict, editable mid-session. No websearch (off-scope by definition).
@@ -150,7 +151,7 @@ Event   (the raw engine stream, append-only, for replay + step log)
   id, sessionId, ts, type, payload, toolName?, costDelta?
 
 Profile (optional preset, chosen when starting a session)
-  id, name, model, baseUrl, goalKind, mcpServers[]
+  id, name, model, baseUrl, mcpServers[]
 ```
 
 Store: SQLite via Bun (`bun:sqlite`, WAL). Every list the UI shows is filtered,
@@ -179,16 +180,14 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   and the change applies to the running session.** Strictly on scope also means **no
   websearch** — the agent doesn't reach a search engine outside your scope; it
   researches from what's inside the fence.
-- **Network backstop (optional, mode-driven) — not built yet.** Sessions record a
-  `netGuard` flag (on for bug bounty, off for CTF) but nothing enforces it today; scope
-  is held by the agent's instructions alone. The plan: an LLM occasionally wanders (a crawled
+- **Network backstop — not built.** Today scope is held by the agent's instructions
+  alone, and the scope list is the operator's responsibility. If it is ever added: an LLM occasionally wanders (a crawled
   third-party link, a CDN, a redirect to another domain), and this tool holds real
   scanners, so a wrong step scans an unauthorized host. A cheap egress firewall
   (resolve the allowlist — exact hosts + wildcard domains via the vendored eTLD+1
   logic — permit those, drop the rest) sits *behind* the agent's rule as a seatbelt.
-  It never constrains the agent inside scope. Default: **off for CTF** (single target,
-  no collateral), **on for bug-bounty / real environments** (where a miss hits a real
-  third party). Configurable per session.
+  It never constrains the agent inside scope. One behaviour for every session; there
+  are no session types to key it off.
 - **Spend is visible, not capped.** There are no preset budget limits. The engine's
   per-session cost, tokens and step count are recorded after each step and shown live,
   so you watch what a run is spending and hit Stop when you've seen enough.
