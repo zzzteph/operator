@@ -46,3 +46,37 @@ export async function verifyProvider(
     clearTimeout(t);
   }
 }
+
+/**
+ * Ask an OpenAI-compatible endpoint which models this key can use (GET /models).
+ * Providers rename and retire models every few months, so this is the up-to-date
+ * list; the presets in the UI are only a starting point. Never logs the key.
+ */
+export async function listModels(
+  opts: { baseUrl: string; apiKey: string; timeoutMs?: number },
+): Promise<{ ok: boolean; models?: string[]; error?: string }> {
+  const { baseUrl, apiKey } = opts;
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return { ok: false, error: "base URL must start with http(s)://" };
+  if (!apiKey) return { ok: false, error: "API key is required" };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 15000);
+  try {
+    const res = await fetch(joinUrl(baseUrl, "/models"), {
+      headers: { authorization: `Bearer ${apiKey}` }, signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const hint = res.status === 401 || res.status === 403 ? " (check the API key)"
+        : res.status === 404 ? " (this endpoint has no model list; type the model name)" : "";
+      return { ok: false, error: `${res.status} ${res.statusText}${hint}` };
+    }
+    const j = await res.json().catch(() => null) as any;
+    const rows: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : Array.isArray(j) ? j : [];
+    const ids = [...new Set(rows.map((m) => (typeof m === "string" ? m : m?.id ?? m?.name)).filter((x): x is string => typeof x === "string" && !!x))];
+    if (!ids.length) return { ok: false, error: "the endpoint answered but listed no models" };
+    return { ok: true, models: ids.sort().slice(0, 1000) };
+  } catch (e: any) {
+    return { ok: false, error: e?.name === "AbortError" ? "timed out reaching the endpoint" : String(e?.message ?? e) };
+  } finally {
+    clearTimeout(t);
+  }
+}

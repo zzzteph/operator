@@ -110,7 +110,12 @@ export async function start(id: string): Promise<void> {
       [providerID]: {
         npm: "@ai-sdk/openai-compatible",
         options: { baseURL: baseUrl, apiKey },
-        models: { [model]: {} },
+        // A price lets the engine turn tokens into dollars (USD per 1M tokens). Cache writes
+        // cost the same as plain input at the providers we preset.
+        models: { [model]: engine.price ? { cost: {
+          input: engine.price.input, output: engine.price.output,
+          cache: { read: engine.price.cacheRead ?? engine.price.input, write: engine.price.input },
+        } } : {} },
       },
     },
     mcp: { servers },
@@ -131,35 +136,11 @@ export async function start(id: string): Promise<void> {
     location: { directory: workspace },
   });
 
-  // stream events → store (defensive field reads; exact shapes confirmed on first live run)
+  // stream events → store (see eventHandler for what is read from each event)
   (async () => {
+    const handle = eventHandler(id, session.id, () => setTimeout(() => void release(id), 0));
     try {
-      for await (const ev of host.events.subscribe()) {
-        const e = ev as any;
-        if (e?.properties?.sessionID && e.properties.sessionID !== session.id) continue;
-        const type: string = e?.type ?? "event";
-        // Full-fidelity transcript for later analysis: the whole opencode stream (tool
-        // commands + their I/O, finished reasoning/text, usage) minus token-by-token noise.
-        if (log.shouldPersist(type)) {
-          log.append(id, { source: "opencode", type, tool: e?.properties?.tool, payload: e?.properties ?? e });
-        }
-        if (type === "session.usage.updated" || type === "session.usage.recorded") {
-          const cost = Number(e?.properties?.cost ?? e?.properties?.usage?.cost ?? s.cost_usd) || 0;
-          const tin = Number(e?.properties?.tokens?.input ?? 0) || 0;
-          const tout = Number(e?.properties?.tokens?.output ?? 0) || 0;
-          // Spend is recorded and shown live in the UI; there are no preset caps.
-          // The operator watches the running cost and presses Stop when they've seen enough.
-          store.addCost(id, cost, tin, tout);
-        } else if (type.startsWith("session.tool")) {
-          store.bumpSteps(id);
-          store.logEvent(id, type, e?.properties ?? {}, e?.properties?.tool);
-        } else if (type === "session.idle") {
-          store.setStatus(id, "done");
-          store.logEvent(id, type, {});
-        } else if (type === "session.execution.failed" || type === "session.error") {
-          store.setStatus(id, "error", JSON.stringify(e?.properties ?? {}).slice(0, 500));
-        }
-      }
+      for await (const ev of host.events.subscribe()) handle(ev);
     } catch (err: any) {
       store.logEvent(id, "stream.error", { error: String(err?.message ?? err) });
     }
@@ -168,6 +149,82 @@ export async function start(id: string): Promise<void> {
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
   host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, mcp.map((m) => m.name).filter((n) => n !== "operator"), cfg.context ?? "") }, { signal: abort.signal })
     .catch((err: any) => store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }));
+}
+
+/**
+ * Turn the engine's event stream into session state. Shapes are the engine's own
+ * (@opencode/schema, session-event): every payload is under `data`, and
+ * session.usage.updated carries a session's running totals (usage.recorded is one
+ * call's share, already folded into those totals). The agent may spawn sub-agents,
+ * each its own session, so spend is summed over the run's session and every session
+ * forked from it. Exported for tests.
+ */
+export function eventHandler(id: string, rootSession: string, onEnd: () => void) {
+  const mine = new Set<string>([rootSession]);
+  const usage = new Map<string, { cost: number; tin: number; tout: number }>();
+  const toolNames = new Map<string, string>(); // tool call id → tool name (named in tool.input.started)
+  const n = (x: unknown) => Number(x) || 0;
+  return (ev: unknown) => {
+    const e = ev as any;
+    const type: string = e?.type ?? "event";
+    const d = e?.data ?? {};
+    if ((type === "session.created" || type === "session.forked") && d.parentID && mine.has(d.parentID) && d.sessionID) mine.add(d.sessionID);
+    if (d.sessionID && !mine.has(d.sessionID)) return;
+    if (type === "session.tool.input.started" && d.id && d.name) toolNames.set(String(d.id), String(d.name));
+    const tool = d.id ? toolNames.get(String(d.id)) : undefined;
+    // Full-fidelity transcript for later analysis, minus token-by-token noise.
+    if (log.shouldPersist(type)) log.append(id, { source: "opencode", type, tool, payload: d });
+    switch (type) {
+      case "session.usage.updated": {
+        const t = d.tokens ?? {};
+        usage.set(String(d.sessionID ?? rootSession), {
+          cost: n(d.cost),
+          tin: n(t.input) + n(t.cache?.read) + n(t.cache?.write),
+          tout: n(t.output) + n(t.reasoning),
+        });
+        let cost = 0, tin = 0, tout = 0;
+        for (const u of usage.values()) { cost += u.cost; tin += u.tin; tout += u.tout; }
+        // Shown live; there are no preset caps. The operator watches and presses Stop.
+        store.addCost(id, cost, tin, tout);
+        break;
+      }
+      case "session.tool.called":
+        store.bumpSteps(id);
+        // The recorder's own tools (operator_*) already log a readable event of their own.
+        if (!tool?.startsWith("operator_")) store.logEvent(id, type, { tool: tool ?? "tool", input: d.input }, tool);
+        break;
+      case "session.tool.success": {
+        if (tool?.startsWith("operator_")) break;
+        // What the tool gave back (command output, page text...): the start of it, for the feed.
+        const text = (Array.isArray(d.content) ? d.content : [])
+          .map((c: any) => (typeof c?.text === "string" ? c.text : c?.uri ?? "")).filter(Boolean).join("\n");
+        store.logEvent(id, type, { tool: tool ?? "tool", output: text.slice(0, 1200), length: text.length }, tool);
+        break;
+      }
+      case "session.tool.failed":
+        store.logEvent(id, type, { tool: tool ?? "tool", error: d.error?.message ?? d.error }, tool);
+        break;
+      case "session.execution.succeeded":
+        if (d.sessionID === rootSession) { store.setStatus(id, "done"); store.logEvent(id, "session.done", {}); onEnd(); }
+        break;
+      case "session.execution.failed":
+        if (d.sessionID === rootSession) {
+          const msg = String(d.error?.message ?? JSON.stringify(d.error ?? {})).slice(0, 500);
+          store.setStatus(id, "error", msg);
+          store.logEvent(id, "session.error", { error: msg });
+          onEnd();
+        }
+        break;
+    }
+  };
+}
+
+// A run that ended on its own: free the engine so the session can be started again.
+async function release(id: string): Promise<void> {
+  const r = running.get(id);
+  if (!r) return;
+  running.delete(id);
+  try { await r.host.close?.(); } catch {}
 }
 
 export async function stop(id: string, reason = "user"): Promise<void> {

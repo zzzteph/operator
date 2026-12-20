@@ -157,10 +157,7 @@ function sevCounts(sev) {
 const statusPill = (s) => `<span class="pill st-${esc(s)}"><span class="dot"></span>${esc(s)}</span>`;
 const sevPill = (s) => `<span class="pill sq sev-${esc(s)}">${esc(s)}</span>`;
 
-async function listSessions() {
-  markNav("sessions"); page();
-  const rows = await api("/api/sessions");
-  setNavCount(rows);
+function sessionTotals(rows) {
   const live = rows.filter((s) => s.status === "running").length;
   const sev = {}; let spend = 0, tokens = 0, hyp = 0, confirmed = 0;
   for (const s of rows) {
@@ -168,14 +165,7 @@ async function listSessions() {
     spend += s.cost_usd || 0; tokens += (s.tokens_in || 0) + (s.tokens_out || 0);
     hyp += s.summary?.hyp || 0; confirmed += s.summary?.confirmed || 0;
   }
-  view.innerHTML = `
-    <header class="page-head">
-      <div class="lead"><h1 class="page-title">Sessions</h1>
-        <p class="page-sub">Each session is one engagement: a goal, a scope, and an agent working it.</p></div>
-      <div class="actions"><a class="btn btn-primary" href="#/new">${I.plus} New session</a></div>
-    </header>
-    ${rows.length ? `
-    <section class="kpis" aria-label="Totals">
+  return `
       <div class="kpi ${live ? "live" : ""}"><div class="kpi-label">Running now</div>
         <div class="kpi-value">${num(live)}</div><div class="kpi-foot">of ${plural(rows.length, "session")}</div></div>
       <div class="kpi"><div class="kpi-label">Findings</div>
@@ -183,8 +173,22 @@ async function listSessions() {
       <div class="kpi"><div class="kpi-label">Confirmed hypotheses</div>
         <div class="kpi-value">${num(confirmed)}</div><div class="kpi-foot">of ${num(hyp)} raised</div></div>
       <div class="kpi"><div class="kpi-label">Spend to date</div>
-        <div class="kpi-value">${fmtCost(spend)}</div><div class="kpi-foot">${num(tokens)} tokens</div></div>
-    </section>
+        <div class="kpi-value">${fmtCost(spend)}</div><div class="kpi-foot">${num(tokens)} tokens</div></div>`;
+}
+let listTimer = null;
+async function listSessions() {
+  markNav("sessions"); page();
+  clearInterval(listTimer);
+  let rows = await api("/api/sessions");
+  setNavCount(rows);
+  view.innerHTML = `
+    <header class="page-head">
+      <div class="lead"><h1 class="page-title">Sessions</h1>
+        <p class="page-sub">Each session is one engagement: a goal, a scope, and an agent working it.</p></div>
+      <div class="actions"><a class="btn btn-primary" href="#/new">${I.plus} New session</a></div>
+    </header>
+    ${rows.length ? `
+    <section class="kpis" aria-label="Totals" id="s-kpis">${sessionTotals(rows)}</section>
     <div class="toolbar">
       <label class="search">${I.search}<input class="input" id="s-q" placeholder="Search sessions" aria-label="Search sessions"></label>
       <div class="seg" id="s-seg" role="group" aria-label="Filter by status"></div>
@@ -202,7 +206,7 @@ async function listSessions() {
   if (!rows.length) return;
 
   const st = { q: "", status: "", sort: "created", dir: "desc" };
-  const present = SESSION_STATUSES.filter((s) => rows.some((r) => r.status === s));
+  const present = () => SESSION_STATUSES.filter((s) => rows.some((r) => r.status === s));
   const cols = [
     { k: "title", h: "Session", label: "Name", dir: "asc", v: (s) => s.title.toLowerCase() },
     { k: "status", h: "Status", dir: "asc", v: (s) => SESSION_STATUSES.indexOf(s.status) },
@@ -212,7 +216,7 @@ async function listSessions() {
     { k: "created", h: "Created", dir: "desc", v: (s) => s.created_at, right: true },
   ];
   const paintSeg = () => {
-    const seg = [["", "All", rows.length], ...present.map((s) => [s, s[0].toUpperCase() + s.slice(1), rows.filter((r) => r.status === s).length])];
+    const seg = [["", "All", rows.length], ...present().map((s) => [s, s[0].toUpperCase() + s.slice(1), rows.filter((r) => r.status === s).length])];
     $("s-seg").innerHTML = seg.map(([v, label, n]) => `<button class="${st.status === v ? "on" : ""}" data-v="${v}">${label}<span class="n">${num(n)}</span></button>`).join("");
     $("s-seg").querySelectorAll("button").forEach((b) => (b.onclick = () => { st.status = b.dataset.v; paintSeg(); paint(); }));
   };
@@ -248,7 +252,8 @@ async function listSessions() {
         <td>${statusPill(s.status)}</td>
         <td>${sevCounts(s.summary?.sev)}</td>
         <td class="right num" data-l="Confirmed">${num(s.summary?.confirmed)}<span class="muted"> / ${num(s.summary?.hyp)}</span></td>
-        <td class="right num" data-l="Spend">${fmtCost(s.cost_usd)}</td>
+        <td class="right num" data-l="Spend">${!s.cost_usd && (s.tokens_in || s.tokens_out)
+          ? `<span class="muted" title="${esc(num((s.tokens_in || 0) + (s.tokens_out || 0)))} tokens; no price set on the profile">—</span>` : fmtCost(s.cost_usd)}</td>
         <td class="right nowrap muted" data-l="Created" title="${esc(stamp(s.created_at))}">${rel(s.created_at)}</td>
       </tr>`).join("") || `<tr><td colspan="6" class="has-text-centered muted" style="padding:32px">No session matches.</td></tr>`;
     $("s-rows").querySelectorAll("tr.row").forEach((tr) => {
@@ -258,6 +263,22 @@ async function listSessions() {
   };
   $("s-q").oninput = debounce((e) => { st.q = e.target.value.trim(); paint(); }, 120);
   paintSeg(); paintHead(); paint();
+
+  // Keep the list current while it's open: status, findings and spend move as runs go.
+  let last = JSON.stringify(rows);
+  listTimer = setInterval(async () => {
+    if (!$("s-rows")) { clearInterval(listTimer); return; } // left the page
+    if (document.hidden) return;
+    try {
+      const next = await api("/api/sessions");
+      const sig = JSON.stringify(next);
+      if (sig === last || !$("s-rows")) return;
+      last = sig; rows = next;
+      setNavCount(rows);
+      $("s-kpis").innerHTML = sessionTotals(rows);
+      paintSeg(); paint();
+    } catch { /* offline for a moment; try again next tick */ }
+  }, 5000);
 }
 function emptyState(icon, title, text, action = "") {
   return `<div class="card"><div class="empty"><div class="ico">${icon}</div><h3>${esc(title)}</h3><p>${text}</p>${action}</div></div>`;
@@ -329,7 +350,7 @@ async function newSession() {
   <div class="form-actions">
     <p class="note err" id="f-err" role="alert"></p>
     <a class="btn btn-ghost" href="#/">Cancel</a>
-    <button class="btn btn-primary" id="f-go">Create session</button>
+    <button class="btn btn-primary" id="f-go">${I.play} Create and start</button>
   </div>`;
   const pick = () => {
     const p = profiles.find((x) => x.id === $("f-profile").value);
@@ -359,13 +380,17 @@ async function newSession() {
         profileId: val("f-profile") || undefined, context: $("f-context").value,
         baseUrl: val("f-base"), model: val("f-model"),
       }));
+      // Start right away. If the start fails (bad key, model gone, ...) the session still
+      // exists; its page opens with the reason and a Start button to try again.
+      try { await api(`/api/sessions/${encodeURIComponent(id)}/start`, { method: "POST" }); }
+      catch (e) { startError = { id, html: `<b>Created, but the agent didn't start.</b> ${esc(startReason(e))}` }; }
       location.hash = "#/s/" + encodeURIComponent(id);
     } catch (e) { err.textContent = e.message; busy(btn, false); }
   };
 }
 
 const PROF_SUM_EMPTY = "The profile brings the endpoint, model, key and MCP servers. The key never reaches the browser.";
-const BASE_PH = "https://api.deepseek.com/v1", MODEL_PH = "deepseek-chat";
+const BASE_PH = "https://api.deepseek.com/v1", MODEL_PH = "deepseek-flash";
 const OV_HELP_PROFILE = "Leave blank to use the profile's. Anything you type here is fixed for this session and wins over the profile, even after you edit the profile.";
 const OV_HELP_NONE = "Without a profile, fill in both. The key then comes from OPERATOR_PROVIDER_KEY on the server.";
 
@@ -412,13 +437,41 @@ function mcpEditor(mountId) {
 // A profile is a provider endpoint + key + model. Picking a provider type prefills the
 // URL. The key is verified against the live endpoint before the profile is saved, and
 // is stored server-side only (the list reports has_key, never the value).
-const PROVIDERS = [
-  { id: "custom",   label: "OpenAI-compatible (custom)", base: "",                                                  model: "" },
-  { id: "deepseek", label: "DeepSeek",                   base: "https://api.deepseek.com/v1",                       model: "deepseek-chat" },
-  { id: "qwen",     label: "Qwen · DashScope",           base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-max" },
-  { id: "glm",      label: "GLM · Zhipu",                base: "https://open.bigmodel.cn/api/paas/v4",              model: "glm-4" },
-  { id: "kimi",     label: "Kimi · Moonshot",            base: "https://api.moonshot.cn/v1",                        model: "moonshot-v1-8k" },
+// Provider presets. The model lists are as of December 2026, and providers rename
+// and retire models every few months: "List models" on the profile form asks the
+// endpoint itself, which is always current. First model is the preset's default.
+const MODELS_AS_OF = "December 2026";
+const QWEN_MODELS = [
+  ["qwen-plus", "always the latest Plus · balanced"], ["qwen-max", "always the latest Max · strongest"],
+  ["qwen-flash", "always the latest Flash · cheapest"], ["qwen3.8-max", "Qwen3.8 Max"], ["qwen3.7-plus", "Qwen3.7 Plus"],
+  ["qwen3.8-flash", "Qwen3.8 Flash"],
 ];
+const GLM_MODELS = [
+  ["glm-5.4", "flagship · 1M context"], ["glm-5.3", "1M context"], ["glm-5.3-flash", "fast, cheap"],
+  ["glm-5.3-flashx", "faster Flash"], ["glm-5.2", "previous generation"],
+];
+const KIMI_MODELS = [
+  ["kimi-k3.1-pro", "flagship"], ["kimi-k3.1-pro-highspeed", "faster, about twice the price"],
+  ["kimi-k3", "previous flagship · 1M context"],
+];
+const PROVIDERS = [
+  { id: "custom",    label: "OpenAI-compatible (custom)",      base: "", models: [] },
+  { id: "deepseek",  label: "DeepSeek",                        base: "https://api.deepseek.com/v1",
+    // Prices: DeepSeek's peak rate, USD per 1M tokens (off-peak is half).
+    models: [["deepseek-flash", "V4.1 Flash · fast, cheap", { input: 0.3, output: 1.2, cacheRead: 0.006 }],
+             ["deepseek-v4-pro", "V4 Pro · stronger reasoning, 1M context, ~3–4× the price", { input: 1.32, output: 3.96, cacheRead: 0.044 }]] },
+  { id: "qwen",      label: "Qwen · DashScope (China)",        base: "https://dashscope.aliyuncs.com/compatible-mode/v1", models: QWEN_MODELS },
+  { id: "qwen-intl", label: "Qwen · DashScope (International)", base: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", models: QWEN_MODELS },
+  { id: "glm",       label: "GLM · BigModel (China)",          base: "https://open.bigmodel.cn/api/paas/v4", models: GLM_MODELS },
+  { id: "glm-intl",  label: "GLM · Z.ai (International)",      base: "https://api.z.ai/api/paas/v4", models: GLM_MODELS },
+  { id: "kimi",      label: "Kimi · Moonshot (China)",         base: "https://api.moonshot.cn/v1", models: KIMI_MODELS },
+  { id: "kimi-intl", label: "Kimi · Moonshot (Global)",        base: "https://api.moonshot.ai/v1", models: KIMI_MODELS },
+].map((pv) => ({ ...pv, model: pv.models[0]?.[0] ?? "" }));
+const presetOf = (id) => PROVIDERS.find((p) => p.id === id);
+const priceLabel = (pj) => {
+  let v = pj; try { if (typeof pj === "string") v = JSON.parse(pj || "{}"); } catch { return ""; }
+  return v && Number.isFinite(v.input) && Number.isFinite(v.output) ? `$${v.input} / $${v.output} per 1M` : "";
+};
 const providerLabel = (id) => PROVIDERS.find((p) => p.id === id)?.label || id || "custom";
 
 async function profilesView() {
@@ -435,7 +488,7 @@ async function profilesView() {
       <button class="btn btn-ghost btn-sm hidden" id="p-cancel">Cancel edit</button></div>
       <div class="card-body">
         <div class="field"><label class="label" for="p-name">Name</label>
-          <input class="input" id="p-name" placeholder="DeepSeek · cheap"></div>
+          <input class="input" id="p-name" placeholder="DeepSeek · flash"></div>
         <div class="field"><label class="label" for="p-type">Provider</label>
           <div class="select is-fullwidth"><select id="p-type">
             ${PROVIDERS.map((pv) => `<option value="${pv.id}">${esc(pv.label)}</option>`).join("")}
@@ -445,8 +498,19 @@ async function profilesView() {
         <div class="field"><label class="label" for="p-key">API key</label>
           <input class="input mono" id="p-key" type="password" placeholder="sk-…" autocomplete="off">
           <p class="help">Stored on the server only. Saving checks it against the endpoint first.</p></div>
-        <div class="field"><label class="label" for="p-model">Model</label>
-          <input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
+        <div class="field"><div class="label-row"><label class="label" for="p-model">Model</label>
+            <button type="button" class="btn btn-ghost btn-sm" id="p-list">List models</button></div>
+          <input class="input mono" id="p-model" list="p-models" placeholder="deepseek-flash" autocomplete="off">
+          <datalist id="p-models"></datalist>
+          <div class="chips mt-2" id="p-chips"></div>
+          <p class="help" id="p-models-note"></p></div>
+        <div class="field"><span class="label">Price <span class="opt">— USD per 1M tokens, optional</span></span>
+          <div class="price-row">
+            <label><span class="help">Input</span><input class="input mono" id="p-pin" inputmode="decimal" placeholder="0.30" aria-label="Input price per 1M tokens"></label>
+            <label><span class="help">Output</span><input class="input mono" id="p-pout" inputmode="decimal" placeholder="1.20" aria-label="Output price per 1M tokens"></label>
+            <label><span class="help">Cached input</span><input class="input mono" id="p-pcache" inputmode="decimal" placeholder="0.006" aria-label="Cached input price per 1M tokens"></label>
+          </div>
+          <p class="help">Turns token counts into dollars on the spend meter. Without it you see tokens only. DeepSeek's presets fill in its peak rate; for the others, copy the numbers from the provider's price page.</p></div>
         <div class="field"><span class="label">MCP servers <span class="opt">— optional</span></span>
           <div id="p-mcp"></div>
           <p class="help mt-2">Extra tools for every session on this profile. <b>local</b> runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); <b>remote</b> is a URL. The recorder is always attached.</p></div>
@@ -460,10 +524,36 @@ async function profilesView() {
   const mcp = mcpEditor("p-mcp");
   const note = $("p-note");
   const setNote = (cls, msg) => { note.className = "note " + cls; note.textContent = msg; };
-  $("p-type").onchange = () => {
-    const pv = PROVIDERS.find((x) => x.id === $("p-type").value); if (!pv) return;
-    $("p-base").value = pv.base; $("p-model").value = pv.model;
+  // Model suggestions: the preset's list as chips (and in the field's dropdown), until
+  // "List models" replaces the dropdown with what the endpoint really offers.
+  let live = null; // model ids the endpoint reported, or null
+  const paintModels = () => {
+    const pv = presetOf($("p-type").value);
+    const preset = pv?.models ?? [];
+    $("p-chips").innerHTML = preset.map(([id, note]) => {
+      const off = live && !live.includes(id);
+      return `<button type="button" class="chip${off ? " off" : ""}" data-m="${esc(id)}" title="${esc(off ? "not offered by this endpoint for this key" : note)}"><span class="mono">${esc(id)}</span><span class="muted">${esc(note)}</span></button>`;
+    }).join("");
+    $("p-chips").querySelectorAll(".chip").forEach((c) => (c.onclick = () => {
+      $("p-model").value = c.dataset.m;
+      setPrice(preset.find(([id]) => id === c.dataset.m)?.[2]);
+    }));
+    $("p-models").innerHTML = (live ?? preset.map(([id]) => id)).map((id) => `<option value="${esc(id)}"></option>`).join("");
+    $("p-models-note").textContent = live
+      ? `${plural(live.length, "model")} on this endpoint for this key. Type in the field to search them${preset.some(([id]) => !live.includes(id)) ? "; crossed-out suggestions aren't among them" : ""}.`
+      : preset.length ? `Suggestions as of ${MODELS_AS_OF}. Models get renamed and retired often; List models shows what your key can use today.` : "Type the model name your endpoint serves, or use List models.";
   };
+  const setPrice = (pr) => {
+    $("p-pin").value = pr?.input ?? ""; $("p-pout").value = pr?.output ?? ""; $("p-pcache").value = pr?.cacheRead ?? "";
+  };
+  $("p-type").onchange = () => {
+    const pv = presetOf($("p-type").value); if (!pv) return;
+    $("p-base").value = pv.base; $("p-model").value = pv.model;
+    setPrice(pv.models[0]?.[2]);
+    live = null; paintModels();
+  };
+  $("p-base").oninput = () => { if (live) { live = null; paintModels(); } };
+  paintModels();
   const paint = (rows) => {
     $("prof-n").textContent = rows.length ? num(rows.length) : "";
     const list = $("prof-list");
@@ -473,7 +563,7 @@ async function profilesView() {
         <div class="is-flex is-justify-content-space-between" style="gap:12px;align-items:flex-start;flex-wrap:wrap">
           <div style="min-width:0;flex:1 1 220px">
             <div class="item-title">${esc(p.name)}</div>
-            <div class="item-peek">${esc(providerLabel(p.provider_type))} · <span class="mono">${esc(p.model) || "no model"}</span>${servers.length ? ` · ${plural(servers.length, "MCP server")}` : ""}${p.sessions ? ` · used by ${plural(p.sessions, "session")}` : ""}</div>
+            <div class="item-peek">${esc(providerLabel(p.provider_type))} · <span class="mono">${esc(p.model) || "no model"}</span>${servers.length ? ` · ${plural(servers.length, "MCP server")}` : ""}${p.sessions ? ` · used by ${plural(p.sessions, "session")}` : ""}${priceLabel(p.price_json) ? ` · ${priceLabel(p.price_json)}` : ""}</div>
             <div class="item-peek mono">${esc(p.base_url) || "no endpoint"}</div>
             <div class="pills mt-2">
               ${p.has_key ? `<span class="pill">key set</span>` : `<span class="pill st-stopped">no key</span>`}
@@ -532,6 +622,9 @@ async function profilesView() {
     $("p-base").value = p.base_url || ""; $("p-model").value = p.model || "";
     $("p-key").value = ""; $("p-key").placeholder = p.has_key ? "Leave blank to keep the stored key" : KEY_PH;
     mcp.set(JSON.parse(p.mcp_json || "[]"));
+    let pr = null; try { pr = JSON.parse(p.price_json || "{}"); } catch {}
+    setPrice(pr);
+    live = null; paintModels();
     setNote("", "");
     $("p-form").scrollIntoView({ block: "start", behavior: "smooth" });
     $("p-name").focus({ preventScroll: true });
@@ -541,13 +634,27 @@ async function profilesView() {
     $("p-form-title").textContent = "New profile";
     $("p-cancel").classList.add("hidden");
     ["p-name", "p-base", "p-key", "p-model"].forEach((id) => ($(id).value = ""));
-    $("p-key").placeholder = KEY_PH; $("p-type").value = "custom"; mcp.set([]);
+    $("p-key").placeholder = KEY_PH; $("p-type").value = "custom"; mcp.set([]); setPrice(null);
+    live = null; paintModels();
+  };
+  $("p-list").onclick = async () => {
+    const v = formVals(), btn = $("p-list");
+    const stored = !v.apiKey && editing?.has_key;
+    if (!v.baseUrl || !(v.apiKey || stored)) return setNote("err", "Fill in the endpoint URL and API key to list its models.");
+    busy(btn, true); setNote("busy", "Asking the endpoint for its models…");
+    try {
+      const r = await api("/api/profiles/models", json("POST", { baseUrl: v.baseUrl, apiKey: v.apiKey || undefined, profileId: stored ? editing.id : undefined }));
+      if (r.ok) { live = r.models; paintModels(); setNote("ok", `Found ${plural(r.models.length, "model")}.`); }
+      else setNote("err", `Couldn't list models — ${r.error}`);
+    } catch (e) { setNote("err", e.message); }
+    busy(btn, false);
   };
   $("p-cancel").onclick = () => { resetForm(); setNote("", ""); };
 
   const formVals = () => ({
     name: val("p-name"), providerType: $("p-type").value, baseUrl: val("p-base"),
     apiKey: $("p-key").value.trim(), model: val("p-model"), mcp: mcp.get(),
+    price: { input: val("p-pin"), output: val("p-pout"), cacheRead: val("p-pcache") },
   });
   $("p-test").onclick = async () => {
     const v = formVals(), btn = $("p-test");
@@ -589,6 +696,9 @@ const TABS = [
   ["activity", "Activity", null],
 ];
 let liveRefresh = () => {};
+let startError = null; // a failed autostart from New session, shown once on the session page
+// The server says "cannot start the agent: <why>"; the banner already says that part.
+const startReason = (e) => { const m = String(e.message || e).replace(/^cannot start the agent:\s*/i, ""); return m.charAt(0).toUpperCase() + m.slice(1); };
 
 async function sessionView(id) {
   page();
@@ -611,6 +721,7 @@ async function sessionView(id) {
     <nav class="tabbar" id="tabs" aria-label="Session sections"></nav>
     <div id="tab-body"></div>`;
   paintHeader(); paintKpis(); paintTabs(); renderTab();
+  if (startError?.id === id) { banner("err", startError.html); startError = null; }
   if (session.status === "error" && session.error)
     banner("err", `<b>The last run failed.</b> ${esc(session.error)}`);
 
@@ -655,7 +766,7 @@ function paintHeader() {
   if (start) start.onclick = async () => {
     busy(start, true); clearBanner();
     try { await api(`/api/sessions/${cur.id}/start`, { method: "POST" }); }
-    catch (e) { banner("err", `<b>Couldn't start the agent.</b> ${esc(e.message)}`); busy(start, false); }
+    catch (e) { banner("err", `<b>Couldn't start the agent.</b> ${esc(startReason(e))}`); busy(start, false); }
   };
   const demo = $("b-demo");
   if (demo) demo.onclick = () => toggleDemoBar();
@@ -691,8 +802,8 @@ function paintKpis() {
   const running = s.status === "running";
   $("kpis").innerHTML = `
     <div class="kpi ${running ? "live" : ""}"><div class="kpi-label">Spend${running ? ` <span class="pill st-running sq" style="height:18px"><span class="dot"></span>live</span>` : ""}</div>
-      <div class="kpi-value">${fmtCost(s.cost_usd)}</div>
-      <div class="kpi-foot">${num(s.tokens_in)} in · ${num(s.tokens_out)} out</div></div>
+      <div class="kpi-value">${!s.cost_usd && !cur.engine?.price && (s.tokens_in || s.tokens_out) ? `<span class="muted" title="No price on the profile, so tokens can't be turned into dollars">—</span>` : fmtCost(s.cost_usd)}</div>
+      <div class="kpi-foot">${num(s.tokens_in)} in · ${num(s.tokens_out)} out${!cur.engine?.price && s.status !== "configuring" ? ` · <a href="#/profiles" title="Set a price on the profile to see dollars">no price set</a>` : ""}</div></div>
     <div class="kpi"><div class="kpi-label">Steps</div><div class="kpi-value">${num(s.steps)}</div><div class="kpi-foot">tool calls by the agent</div></div>
     <div class="kpi"><div class="kpi-label">Findings</div><div class="kpi-value">${num(c.findings)}</div><div class="kpi-foot">${sevCounts(fs)}</div></div>
     <div class="kpi"><div class="kpi-label">Confirmed</div><div class="kpi-value">${num(hs.confirmed || 0)}<small> of ${num(c.hypotheses)}</small></div>
@@ -735,14 +846,10 @@ function legend(keys, counts, colors, attr) {
   return `<div class="legend">${keys.map((k) =>
     `<button data-${attr}="${k}"><span class="sw" style="background:${colors[k]}"></span>${k}<b>${num(counts[k] || 0)}</b></button>`).join("")}</div>`;
 }
-function renderOverview(b) {
-  const c = cur.counts, s = cur.session;
-  let cfg = {}; try { cfg = JSON.parse(s.config_json || "{}"); } catch {}
-  const eng = cur.engine || { profile: null, profileMissing: false, baseUrl: "", model: "", overridden: {}, servers: [], hasKey: false };
-  const own = `<span class="muted"> · set on this session</span>`;
-  b.innerHTML = `
-  <div class="grid-2">
-    <div class="stack">
+// The overview's left column: everything in it follows the counts, so it is redrawn
+// whenever they change (a new finding, a confirmed hypothesis, a new path).
+function ovLeft(c) {
+  return `
       <section class="card"><div class="card-head"><h2 class="card-title">Findings by severity <span class="n">${num(c.findings)}</span></h2>
         <button class="btn btn-ghost btn-sm" data-go="findings">View all</button></div>
         <div class="card-body">${c.findings ? stackBar(SEVS, c.findingsBySeverity || {}) + legend(SEVS, c.findingsBySeverity || {}, SEV_COLOR, "sev")
@@ -756,7 +863,17 @@ function renderOverview(b) {
       <section class="card"><div class="card-head"><h2 class="card-title">Attack paths <span class="n">${num(c.chains)}</span></h2>
         ${c.chains ? `<button class="btn btn-ghost btn-sm" data-go="paths">View all</button>` : ""}</div>
         <div class="card-body flush" id="ov-paths">${c.chains ? "" : `<p class="muted" style="padding:16px">None yet. A path appears when the agent links findings into one route to impact.</p>`}</div></section>
-    </div>
+`;
+}
+const ovCountsSig = (c) => JSON.stringify([c.findings, c.findingsBySeverity, c.hypotheses, c.hypothesesByStatus, c.chains]);
+function renderOverview(b) {
+  const c = cur.counts, s = cur.session;
+  let cfg = {}; try { cfg = JSON.parse(s.config_json || "{}"); } catch {}
+  const eng = cur.engine || { profile: null, profileMissing: false, baseUrl: "", model: "", overridden: {}, servers: [], hasKey: false };
+  const own = `<span class="muted"> · set on this session</span>`;
+  b.innerHTML = `
+  <div class="grid-2">
+    <div class="stack" id="ov-left">${ovLeft(c)}</div>
     <div class="stack">
       <section class="card"><div class="card-head"><h2 class="card-title">Live activity</h2>
         ${s.status === "running" ? statusPill("running") : ""}</div>
@@ -771,6 +888,7 @@ function renderOverview(b) {
           <dt>Profile</dt><dd id="rc-profile"></dd>
           <dt>Model</dt><dd><span class="mono">${esc(eng.model || "—")}</span>${eng.overridden.model ? own : ""}</dd>
           <dt>Endpoint</dt><dd><span class="mono break">${esc(eng.baseUrl || "—")}</span>${eng.overridden.baseUrl ? own : ""}</dd>
+          <dt>Price</dt><dd>${eng.price ? `<span class="mono">$${eng.price.input}</span> in · <span class="mono">$${eng.price.output}</span> out${eng.price.cacheRead != null ? ` · <span class="mono">$${eng.price.cacheRead}</span> cached` : ""} <span class="muted">per 1M tokens</span>` : `<span class="muted">not set — spend shows tokens only</span>`}</dd>
           <dt>Key</dt><dd>${!eng.hasKey ? `<span style="color:var(--c-med)">none</span>` : eng.profile ? "from the profile" : `<span class="mono">OPERATOR_PROVIDER_KEY</span>`}</dd>
           <dt>Scope enforcement</dt><dd>by the agent's instructions — there is no network-level block yet</dd>
           <dt>MCP servers</dt><dd>${eng.servers.length ? `<span class="pills">${eng.servers.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}</dd>
@@ -779,9 +897,12 @@ function renderOverview(b) {
         </dl></div></section>
     </div>
   </div>`;
-  b.querySelectorAll("[data-go]").forEach((x) => (x.onclick = () => goTab(x.dataset.go)));
-  b.querySelectorAll("[data-sev]").forEach((x) => (x.onclick = () => goTab("findings", { severity: x.dataset.sev })));
-  b.querySelectorAll("[data-hs]").forEach((x) => (x.onclick = () => goTab("hypotheses", { status: x.dataset.hs })));
+  const bindGo = (root) => {
+    root.querySelectorAll("[data-go]").forEach((x) => (x.onclick = () => goTab(x.dataset.go)));
+    root.querySelectorAll("[data-sev]").forEach((x) => (x.onclick = () => goTab("findings", { severity: x.dataset.sev })));
+    root.querySelectorAll("[data-hs]").forEach((x) => (x.onclick = () => goTab("hypotheses", { status: x.dataset.hs })));
+  };
+  bindGo(b);
   const ctx = $("ctx-toggle");
   if (ctx) ctx.onclick = () => { const p = $("ctx-body"); p.classList.toggle("hidden"); ctx.textContent = p.classList.contains("hidden") ? "Show" : "Hide"; };
   paintScope();
@@ -820,7 +941,17 @@ function renderOverview(b) {
     const el = $("ov-feed"); if (!el) return;
     el.innerHTML = rows.length ? rows.reverse().map(feedItem).join("") : `<li><span></span><span class="what muted">No activity yet. Start the session to set the agent going.</span></li>`;
   };
-  liveRefresh = debounce(() => { loadFeed().catch(() => {}); loadTop().catch(() => {}); }, 600);
+  let sig = ovCountsSig(cur.counts);
+  liveRefresh = debounce(() => {
+    loadFeed().catch(() => {});
+    const now = ovCountsSig(cur.counts);
+    if (now === sig) return;
+    sig = now;
+    const left = $("ov-left"); if (!left) return;
+    left.innerHTML = ovLeft(cur.counts);
+    bindGo(left);
+    loadTop().catch(() => {}); loadPaths().catch(() => {});
+  }, 600);
   return Promise.all([loadTop(), loadPaths(), loadFeed()]);
 }
 // The Profile row of Run configuration: which profile the session runs on, and an inline
@@ -902,10 +1033,24 @@ function describe(e) {
   if (t === "scope.edit") return ["", "Scope edited"];
   if (t === "demo.seed") return ["", `Demo data loaded (${num(p.n)} endpoints)`];
   if (t === "stopped") return ["", `Stopped${p.reason ? ` — ${esc(p.reason)}` : ""}`];
-  if (t === "session.idle") return ["ok", "Agent finished"];
+  if (t === "session.idle" || t === "session.done") return ["ok", "Agent finished"];
+  if (t === "session.tool.failed") return ["err", `Tool <b>${esc(e.tool || p.tool || "call")}</b> failed${p.error ? `: ${esc(short(p.error, 160))}` : ""}`];
   if (t.endsWith(".error")) return ["err", `Error: ${esc(short(p.error || p, 220))}`];
-  if (t.startsWith("session.tool")) return ["tool", `Tool <b>${esc(e.tool || p.tool || "call")}</b>${p.input ? ` <span class="mono">${esc(short(p.input, 100))}</span>` : ""}`];
+  if (t === "session.tool.success") {
+    const out = String(p.output || "").trim();
+    return ["", `↳ <b>${esc(e.tool || p.tool || "tool")}</b> ${out ? `<span class="mono">${esc(short(out, 400))}</span>` : `<span class="muted">returned nothing</span>`}`];
+  }
+  if (t.startsWith("session.tool")) return ["tool", `<b>${esc(e.tool || p.tool || "Tool call")}</b>${p.input ? ` <span class="mono">${esc(toolArgs(p.input))}</span>` : ""}`];
   return ["", `<span class="mono">${esc(t)}</span> <span class="mono">${esc(short(p, 100))}</span>`];
+}
+// The part of a tool call's arguments a person wants to read: the command, URL, path or
+// query, else the arguments as compact key=value pairs.
+function toolArgs(input) {
+  if (typeof input !== "object" || !input) return String(input ?? "");
+  const pick = input.command ?? input.cmd ?? input.url ?? input.filePath ?? input.path ?? input.pattern ?? input.query;
+  const s = typeof pick === "string" ? pick
+    : Object.entries(input).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(" ");
+  return s.length > 400 ? s.slice(0, 400) + "…" : s;
 }
 function feedItem(e) {
   const [k, html] = describe(e);
@@ -1015,6 +1160,7 @@ function renderEndpoints(b) {
       { h: "Seen", sort: "created", dir: "desc", right: true, hideSm: true, cls: "right nowrap muted", c: (r) => rel(r.created_at) },
     ],
   });
+  liveRefresh = debounce(t.refresh, 800);
   return t.done;
 }
 
@@ -1118,7 +1264,17 @@ function hypItem(h, shots) {
 // ---- attack paths: each recorded chain as a numbered stepper ending in its impact,
 // with the hypotheses it builds on named, not just referenced by id.
 async function renderPaths(b) {
-  b.innerHTML = `<p class="muted">Loading…</p>`;
+  const seen = cur.counts.chains;
+  liveRefresh = debounce(() => {
+    if (cur.tab !== "paths" || cur.counts.chains === seen) return;
+    // Paths are listed oldest first, so a new one lands at the end and indexes stay put.
+    const open = [...b.querySelectorAll(".path")].map((p) => p.classList.contains("open"));
+    renderPaths(b).then(() => b.querySelectorAll(".path").forEach((p, i) => {
+      const on = open[i] ?? false;
+      p.classList.toggle("open", on); p.querySelector(".path-head")?.setAttribute("aria-expanded", on);
+    })).catch(() => {});
+  }, 800);
+  if (!b.children.length) b.innerHTML = `<p class="muted">Loading…</p>`;
   const { chains, hypotheses } = await api(`/api/sessions/${cur.id}/chains`);
   if (!chains.length) {
     b.innerHTML = emptyState(I.route, "No attack paths yet", "When the agent strings findings together into one route to impact, the path shows here step by step.");
@@ -1151,6 +1307,10 @@ async function renderPaths(b) {
 
 // ---- evidence: screenshots the agent attached. Click one to view it full width.
 async function renderEvidence(b) {
+  const seen = cur.counts.screenshots;
+  liveRefresh = debounce(() => {
+    if (cur.tab === "evidence" && cur.counts.screenshots !== seen) renderEvidence(b).catch(() => {});
+  }, 800);
   cur.shots = null;
   const shots = await shotsFor();
   if (!shots.length) {

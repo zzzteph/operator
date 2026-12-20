@@ -29,18 +29,29 @@ one before the port is reachable from anywhere else.
 
 operator talks to any OpenAI-compatible endpoint, so most hosted models work. Save a **profile**
 — a provider, its endpoint, your API key and a model — and operator verifies the key against the
-live endpoint before it keeps it. A few presets fill the endpoint for you:
+live endpoint before it keeps it. Presets fill in the endpoint and suggest models; these are
+the suggestions as of December 2026:
 
-| Provider  | Base URL                                            | Model name      |
-| --------- | --------------------------------------------------- | --------------- |
-| DeepSeek  | `https://api.deepseek.com/v1`                       | `deepseek-chat` |
-| Qwen      | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-max`      |
-| GLM       | `https://open.bigmodel.cn/api/paas/v4`              | `glm-4`         |
-| Kimi      | `https://api.moonshot.cn/v1`                        | `moonshot-v1-8k`|
+| Provider | Base URL | Models (first is the default) |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-flash`, `deepseek-v4-pro` |
+| Qwen (China / Intl) | `https://dashscope.aliyuncs.com/compatible-mode/v1` / `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen-plus`, `qwen-max`, `qwen-flash`, `qwen3.8-max`, `qwen3.7-plus`, `qwen3.8-flash` |
+| GLM (China / Intl) | `https://open.bigmodel.cn/api/paas/v4` / `https://api.z.ai/api/paas/v4` | `glm-5.4`, `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.2` |
+| Kimi (China / Global) | `https://api.moonshot.cn/v1` / `https://api.moonshot.ai/v1` | `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3` |
+
+Providers rename and retire models every few months (DeepSeek switched `deepseek-chat` off in
+July 2026; the `glm-4` and `moonshot-v1-8k` that older versions of operator suggested are no
+longer in the current lineups), so don't trust this table for long. **List models** on the
+profile form asks the endpoint which models your key can use right now.
 
 The key stays on the server — stored keyed to the profile, used only server-side, never sent to
 the browser. (With no profile, operator falls back to an `OPERATOR_PROVIDER_KEY` from the
-environment.) If an endpoint does not report a dollar cost, the session meter shows tokens instead.
+environment.)
+
+The provider APIs report tokens, not dollars, so a profile carries the model's price per million
+tokens (input, output, cached input) and operator does the multiplication. The presets fill it in
+for the models they know; for anything else type it from the provider's pricing page, or leave it
+empty and the meter shows tokens only.
 
 ## A session
 
@@ -53,7 +64,8 @@ environment.) If an endpoint does not report a dollar cost, the session meter sh
    touches a host it hasn't touched yet.
 3. **Context** (optional) — creds, test cards, logins the agent may use to reach deeper. Use
    throwaway ones.
-4. **Start.**
+4. **Create and start.** The run begins right away. If it can't start (a bad key, a model
+   that's gone), the session still gets saved and its page tells you why.
 
 From there the session page fills in by itself. The overview has the findings by severity, the
 worst ones at the top, how many hypotheses are proven or dropped, the attack paths, the scope, and
@@ -91,7 +103,7 @@ the change on its next run. Full list of knobs is in [docs/CONFIG.md](docs/CONFI
 ## Stop and cost
 
 Each session shows what it has spent and how many tokens and steps it has taken, live, as it
-runs. You keep an eye on that and press **Stop** when you've seen enough — it ends the run right
+runs (dollars need a price on the profile, see above). You keep an eye on that and press **Stop** when you've seen enough — it ends the run right
 away. There are no preset caps to guess up front; you watch the spend and decide.
 
 ## Authorization

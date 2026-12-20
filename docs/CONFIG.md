@@ -78,7 +78,7 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 | **Context** | creds, test cards, logins, notes | Optional. Handed to the agent in its briefing so it can reach deeper (authenticated flows, payment paths). Use throwaway/test credentials. |
 | **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers, read again at every start. Pick one, or fill the model fields by hand (then there are no extra MCP servers). |
 | **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Blank means the profile's. Set it only to pin this session to another endpoint. |
-| **Model id** | `deepseek-chat` | The model name that endpoint serves. |
+| **Model id** | `deepseek-flash` | The model name that endpoint serves. |
 
 ### Scope
 
@@ -109,7 +109,8 @@ still want the subdomains.
 ### Spend and stopping
 
 There are no preset budget caps. Each session shows, live, what it has spent — cost,
-tokens and steps — in its header. You watch that and press **Stop** when you've seen
+tokens and steps — in its header. Tokens count every model call, sub-agents included;
+the dollar figure is those tokens at the profile's price (see Profiles below). You watch that and press **Stop** when you've seen
 enough; Stop ends the run immediately. (You keep the cost in view and decide, rather
 than guessing a cap up front.)
 
@@ -131,13 +132,26 @@ A profile is a saved **provider type + endpoint URL + API key + model**, plus an
 page and pick it on New session. The session stores only which profile it's on, and
 reads the endpoint, model, key and MCP servers from it every time it starts.
 
-- **Type** picks a provider preset (DeepSeek, Qwen, GLM, Kimi, or OpenAI-compatible
-  custom) and prefills the endpoint URL.
-- **API key** (код) is verified against the live endpoint when you save — a bad key is
+- **Provider** picks a preset (DeepSeek; Qwen, GLM and Kimi each in a China and an
+  international flavour; or OpenAI-compatible custom). It fills in the endpoint URL and
+  a default model, and shows the provider's current models as suggestions, each with a
+  short note. The suggestions are as of December 2026 (see the README table).
+- **List models** asks the endpoint (`GET /models`, sent from the server with the key
+  you typed or the stored one) which models this key can use today. They fill the Model
+  field's dropdown, and any suggestion the endpoint doesn't offer is crossed out. Use
+  it whenever a model name stops working; providers retire names often.
+- **API key** is verified against the live endpoint when you save — a bad key is
   refused, so a saved profile is a working one. The saved profile shows **key set** and
   **✓ verified**; **Test** re-checks the stored key any time.
 - The key lives in a server-side secrets table, keyed to the profile — the profile list
   reports only `has_key`, never the value.
+- **Price** is what the model costs in USD per 1M tokens: input, output and cached input.
+  Provider APIs return token counts but no dollar figure, so this is what turns a run's
+  tokens into the spend you see. Presets fill it in for the models they list, as of
+  December 2026; providers change prices, so check theirs now and then. Leave it blank and
+  the session shows tokens with "no price set" instead of a dollar amount. Cached input
+  defaults to the input price when blank. A session that pins its own model gets no price,
+  since the profile's price is for a different model.
 - **Edit** loads a saved profile back into the form. Leave the key blank to keep the
   stored one; a changed key, endpoint or model has to pass verification again before
   it's saved. Every session on the profile uses the edited version from its next start.
@@ -149,8 +163,9 @@ reads the endpoint, model, key and MCP servers from it every time it starts.
 
 Good for the models you reach for often, e.g. one profile per provider:
 
-- `DeepSeek · cheap` → DeepSeek, `deepseek-chat`
-- `Qwen · deep` → Qwen · DashScope, `qwen-max`
+- `DeepSeek · flash` → DeepSeek, `deepseek-flash` (cheap, fast; a good default for long runs)
+- `DeepSeek · pro` → DeepSeek, `deepseek-v4-pro` (when flash stalls on chaining)
+- `Qwen · max` → Qwen · DashScope, `qwen-max`
 
 ---
 

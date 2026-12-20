@@ -98,6 +98,7 @@ function migrate(d: Database) {
   // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'"); } catch { /* already present */ }
+  try { d.exec("ALTER TABLE profiles ADD COLUMN price_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'custom'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN verified_at INTEGER"); } catch { /* already present */ }
   // There used to be a session type (bug bounty / CTF). A session is now just a goal and
@@ -233,6 +234,16 @@ export function updateHypothesis(id: string, status?: HypothesisStatus, evidence
 export interface ProfileRow {
   id: string; name: string; model: string; provider_id: string; provider_type: string;
   base_url: string; mcp_json: string; verified_at: number | null; created_at: number;
+  price_json: string; // {input, output, cacheRead}: USD per 1M tokens, for the spend meter; {} if not set
+}
+
+/** USD per 1M tokens. Without one, the engine counts tokens but can't put a dollar figure on them. */
+export interface Price { input: number; output: number; cacheRead?: number; }
+export function priceOf(p: ProfileRow): Price | null {
+  try {
+    const v = JSON.parse(p.price_json || "{}");
+    return Number.isFinite(v.input) && Number.isFinite(v.output) ? v : null;
+  } catch { return null; }
 }
 export function listProfiles(): ProfileRow[] {
   return open().query(`SELECT * FROM profiles ORDER BY name`).all() as ProfileRow[];
@@ -250,6 +261,7 @@ export interface EngineSetup {
   baseUrl: string; model: string;
   overridden: { baseUrl: boolean; model: boolean }; // set on the session, not taken from the profile
   servers: McpServer[];
+  price: Price | null; // the profile's price, when the session runs the profile's own model
 }
 
 function sessionCfg(s: SessionRow): { profileId?: string | null; baseUrl?: string; model?: string; mcp?: McpServer[] } {
@@ -268,7 +280,7 @@ export function sessionEngine(s: SessionRow): EngineSetup {
   const own = { baseUrl: (cfg.baseUrl ?? "").trim(), model: (cfg.model ?? "").trim() };
   if (!prof) {
     return { profile: null, profileMissing: !!cfg.profileId, ...own,
-             overridden: { baseUrl: false, model: false }, servers: cfg.mcp ?? [] };
+             overridden: { baseUrl: false, model: false }, servers: cfg.mcp ?? [], price: null };
   }
   let servers: McpServer[] = [];
   try { servers = JSON.parse(prof.mcp_json || "[]"); } catch { /* bad row: no servers */ }
@@ -276,6 +288,7 @@ export function sessionEngine(s: SessionRow): EngineSetup {
     profile: { id: prof.id, name: prof.name }, profileMissing: false,
     baseUrl: own.baseUrl || prof.base_url, model: own.model || prof.model,
     overridden: { baseUrl: !!own.baseUrl, model: !!own.model }, servers,
+    price: own.model ? null : priceOf(prof), // a pinned model isn't the one the price was set for
   };
 }
 
@@ -303,21 +316,21 @@ export function profileUsage(): Record<string, number> {
 }
 export function createProfile(p: {
   name: string; model: string; providerID?: string; providerType?: string; baseUrl: string;
-  mcp?: unknown; apiKey?: string; verifiedAt?: number | null;
+  mcp?: unknown; apiKey?: string; verifiedAt?: number | null; price?: Price | null;
 }): string {
   const id = uid("prof");
-  open().query(`INSERT INTO profiles (id,name,model,provider_id,provider_type,base_url,mcp_json,verified_at,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?)`)
+  open().query(`INSERT INTO profiles (id,name,model,provider_id,provider_type,base_url,mcp_json,verified_at,created_at,price_json)
+                VALUES (?,?,?,?,?,?,?,?,?,?)`)
     .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.providerType ?? "custom", p.baseUrl,
-         JSON.stringify(p.mcp ?? []), p.verifiedAt ?? null, now());
+         JSON.stringify(p.mcp ?? []), p.verifiedAt ?? null, now(), JSON.stringify(p.price ?? {}));
   if (p.apiKey) setSecret(id, p.apiKey);
   return id;
 }
 export function updateProfile(id: string, p: {
-  name: string; model: string; providerType: string; baseUrl: string; mcp: unknown; verifiedAt: number | null;
+  name: string; model: string; providerType: string; baseUrl: string; mcp: unknown; verifiedAt: number | null; price: Price | null;
 }) {
-  open().query(`UPDATE profiles SET name=?, model=?, provider_type=?, base_url=?, mcp_json=?, verified_at=? WHERE id=?`)
-    .run(p.name, p.model, p.providerType, p.baseUrl, JSON.stringify(p.mcp ?? []), p.verifiedAt, id);
+  open().query(`UPDATE profiles SET name=?, model=?, provider_type=?, base_url=?, mcp_json=?, verified_at=?, price_json=? WHERE id=?`)
+    .run(p.name, p.model, p.providerType, p.baseUrl, JSON.stringify(p.mcp ?? []), p.verifiedAt, JSON.stringify(p.price ?? {}), id);
 }
 export function deleteProfile(id: string) {
   open().query(`DELETE FROM profiles WHERE id=?`).run(id);

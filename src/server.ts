@@ -9,7 +9,7 @@ import * as store from "./store.ts";
 import * as log from "./log.ts";
 import * as auth from "./auth.ts";
 import { badScopeLines, parseScope } from "./scope.ts";
-import { verifyProvider } from "./verify.ts";
+import { listModels, verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
 
 const DIR = new URL("../web/", import.meta.url).pathname;
@@ -35,6 +35,14 @@ function pageParams(u: URL): store.PageQuery {
 // anything malformed. "operator" is reserved for the recorder and never overridable.
 // local → a command (string is split on whitespace); remote → an https URL.
 interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
+// USD per 1M tokens, as typed on the profile form. Both input and output, or nothing.
+function normalizePrice(v: any): store.Price | null {
+  const num = (x: unknown) => (x === "" || x == null ? NaN : Number(x));
+  const input = num(v?.input), output = num(v?.output), cacheRead = num(v?.cacheRead);
+  if (!(input >= 0 && output >= 0)) return null;
+  return { input, output, ...(cacheRead >= 0 ? { cacheRead } : {}) };
+}
+
 function normalizeMcp(input: unknown): McpServer[] {
   if (!Array.isArray(input)) return [];
   const out: McpServer[] = [];
@@ -122,6 +130,13 @@ const server = Bun.serve({
         const r = await verifyProvider({ baseUrl: String(b.baseUrl ?? ""), apiKey, model: String(b.model ?? "") });
         return json(r);
       }
+      // Which models an endpoint offers this key, for the model picker. Same key rules
+      // as verify: the key in the body, or the stored one for an existing profile.
+      if (p === "/api/profiles/models" && req.method === "POST") {
+        const b = await req.json().catch(() => ({})) as any;
+        const apiKey = b.apiKey || (b.profileId ? store.getSecret(String(b.profileId)) : "") || "";
+        return json(await listModels({ baseUrl: String(b.baseUrl ?? "").trim(), apiKey }));
+      }
       if (p === "/api/profiles" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;
         if (!b.name) return bad("profile name is required");
@@ -136,7 +151,7 @@ const server = Bun.serve({
           name: b.name, model: b.model ?? "", providerID: "operator-llm",
           providerType: typeof b.providerType === "string" ? b.providerType : "custom",
           baseUrl: b.baseUrl ?? "",
-          mcp: normalizeMcp(b.mcp), apiKey: b.apiKey ? String(b.apiKey) : undefined, verifiedAt,
+          mcp: normalizeMcp(b.mcp), apiKey: b.apiKey ? String(b.apiKey) : undefined, verifiedAt, price: normalizePrice(b.price),
         });
         return json({ id, verified: verifiedAt != null });
       }
@@ -159,7 +174,7 @@ const server = Bun.serve({
           verifiedAt = Date.now();
         }
         store.updateProfile(prof.id, {
-          name: String(b.name), model, baseUrl, mcp: normalizeMcp(b.mcp), verifiedAt,
+          name: String(b.name), model, baseUrl, mcp: normalizeMcp(b.mcp), verifiedAt, price: normalizePrice(b.price),
           providerType: typeof b.providerType === "string" ? b.providerType : prof.provider_type,
         });
         if (newKey) store.setSecret(prof.id, newKey);
@@ -307,6 +322,7 @@ const server = Bun.serve({
             start(ctrl) {
               const enc = new TextEncoder();
               let lastSig = "";
+              let quiet = 0;
               const tick = () => {
                 const sess = store.getSession(id);
                 const lastEvent = store.lastEventId(id); // new activity alone (a tool call) must reach the feed too
@@ -314,7 +330,12 @@ const server = Bun.serve({
                 const sig = JSON.stringify({ st: sess?.status, cost: sess?.cost_usd, steps: sess?.steps, lastEvent, c });
                 if (sig !== lastSig) {
                   lastSig = sig;
+                  quiet = 0;
                   ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ session: sess, counts: c, lastEvent })}\n\n`));
+                } else if (++quiet >= 15) {
+                  // A comment line every 15s of silence keeps proxies from closing an idle stream.
+                  quiet = 0;
+                  ctrl.enqueue(enc.encode(`: keep-alive\n\n`));
                 }
               };
               tick();
@@ -323,7 +344,7 @@ const server = Bun.serve({
             cancel() { clearInterval(timer); },
           });
           return new Response(stream, {
-            headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+            headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" },
           });
         }
       }
