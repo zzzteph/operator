@@ -21,9 +21,9 @@ docker run -d --name operator -p 8080:8080 -v operator-data:/data \
   ghcr.io/zzzteph/operator:latest
 ```
 
-Open http://localhost:8080 and sign in as `admin`. If you skip `OPERATOR_PASSWORD`,
-operator generates one and prints it to the logs (`docker logs operator`) so it's never
-left open.
+Open http://localhost:8080 and sign in as `admin`. If you skip `OPERATOR_PASSWORD`, the
+password is `admin` too, and the logs warn you about it. That's fine on localhost; set a real
+one before the port is reachable from anywhere else.
 
 ## Point it at a model
 

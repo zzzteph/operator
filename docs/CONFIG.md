@@ -20,7 +20,7 @@ sent to the browser**: the API only ever reports whether a key is set, not its v
 | Variable | Default | What it does |
 |---|---|---|
 | `OPERATOR_USER` | `admin` | Login username. |
-| `OPERATOR_PASSWORD` | _(generated)_ | Login password. If unset, a random one is generated and printed to the container logs at startup — set this to choose your own and keep it stable across restarts. |
+| `OPERATOR_PASSWORD` | `admin` | Login password. While it's left at the default, a warning is printed to the logs at startup — set your own before exposing the port. |
 | `PORT` | `8080` | Port the web UI and API listen on. |
 | `OPERATOR_DB` | `./operator.db` | SQLite file. Everything — sessions, hypotheses, findings, endpoints, events — lives here. In the container it's `/data/operator.db`. |
 | `OPERATOR_WORK` | `/tmp/operator` | Parent folder for per-session working directories (one per run, where the agent's `opencode.jsonc` is written). In the container it's `/data/work`. |
@@ -47,16 +47,18 @@ docker run -d -p 8080:8080 \
 
 operator drives real scanners at real targets, so the UI sits behind a single admin
 login. One user (`OPERATOR_USER`, default `admin`) and a password (`OPERATOR_PASSWORD`).
-If you don't set a password, operator generates one and prints it to the container
-logs on startup, so it's never left open:
+If you don't set a password, it's `admin`, and the logs say so on every startup:
 
 ```
 ┌─ operator login ───────────────────────────────────────────
-│  user: admin
-│  password (generated): 7Qk3-x9fRa2P
-│  set OPERATOR_PASSWORD to choose your own and keep it stable
+│  user: admin   password: admin (the default)
+│  WARNING: anyone who can reach this port can log in.
+│  Set OPERATOR_PASSWORD before exposing it beyond localhost.
 └────────────────────────────────────────────────────────────
 ```
+
+The UI holds your model API keys and starts real scans, so don't leave the default on
+anything but localhost.
 
 The session is a cookie-held token, kept in memory — restart the server and everyone
 re-logs in. There's no Secure flag, so run it behind HTTPS (or on localhost) if it's

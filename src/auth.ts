@@ -5,25 +5,25 @@
  * in-memory session token in an HttpOnly cookie (cleared on restart → re-login).
  *
  *   OPERATOR_USER      username (default "admin")
- *   OPERATOR_PASSWORD  password; if unset, a random one is generated and printed to
- *                      the logs at startup so the container is never left wide open.
+ *   OPERATOR_PASSWORD  password (default "admin"; a warning is logged at startup while
+ *                      the default is in use)
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 export const COOKIE = "op_sess";
 const USER = process.env.OPERATOR_USER || "admin";
 
-let PASSWORD = process.env.OPERATOR_PASSWORD || "";
-let generated = false;
-if (!PASSWORD) { PASSWORD = randomBytes(9).toString("base64url"); generated = true; }
+const DEFAULT_PASSWORD = "admin";
+const PASSWORD = process.env.OPERATOR_PASSWORD || DEFAULT_PASSWORD;
+const usingDefault = !process.env.OPERATOR_PASSWORD;
 
 /** Print the credential situation once at startup. */
 export function announce(log: (s: string) => void) {
-  if (generated) {
+  if (usingDefault) {
     log(`┌─ operator login ───────────────────────────────────────────`);
-    log(`│  user: ${USER}`);
-    log(`│  password (generated): ${PASSWORD}`);
-    log(`│  set OPERATOR_PASSWORD to choose your own and keep it stable`);
+    log(`│  user: ${USER}   password: ${DEFAULT_PASSWORD} (the default)`);
+    log(`│  WARNING: anyone who can reach this port can log in.`);
+    log(`│  Set OPERATOR_PASSWORD before exposing it beyond localhost.`);
     log(`└────────────────────────────────────────────────────────────`);
   } else {
     log(`login: user "${USER}", password from OPERATOR_PASSWORD`);

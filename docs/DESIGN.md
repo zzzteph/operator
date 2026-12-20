@@ -199,8 +199,8 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   so you watch what a run is spending and hit Stop when you've seen enough.
 - **Kill switch.** Stop aborts the session and reaps child processes. (The container
   runs `tini` as PID 1 for reaping.)
-- **Login in front.** A single admin login (user + password, password from the
-  environment or generated and logged) gates the whole UI and API — the tool drives
+- **Login in front.** A single admin login (user + password from the environment,
+  both `admin` by default, with a startup warning while the default is in use) gates the whole UI and API — the tool drives
   real scanners, so it should never be open on a shared network. The session is an
   in-memory token in an HttpOnly cookie.
 - **Secrets.** *Today the session context is passed to the agent as plain text in its
