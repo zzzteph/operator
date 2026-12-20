@@ -16,7 +16,7 @@ import { join } from "node:path";
 import * as store from "./store.ts";
 import * as log from "./log.ts";
 import { verifyProvider } from "./verify.ts";
-import type { ScopeEntry } from "./scope.ts";
+import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 
 interface Running { host: any; abort: AbortController; }
 interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
@@ -26,10 +26,7 @@ const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
 const DATA = new URL("../data/", import.meta.url).pathname;
 
 function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = [], context = ""): string {
-  const lines = scope.map((e) => `  - ${e.value} (${e.kind})`).join("\n");
-  const inScopeHint = scope.some((e) => e.kind === "domain")
-    ? "A domain in scope means that domain and every subdomain and path under it — nothing else."
-    : "";
+  const lines = scope.map((e) => `  - ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
   const mcpHint = mcpNames.length
     ? `\nExtra MCP tool servers are attached to this run for you to use: ${mcpNames.join(", ")}.\n`
     : "";
@@ -43,7 +40,10 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     ``,
     `STRICT SCOPE — touch nothing outside this list:`,
     lines || "  (none — stop and ask)",
-    inScopeHint,
+    SCOPE_RULES,
+    `A host you discover (DNS, certificates, links, enumeration) is not in scope unless this list covers it.`,
+    `The operator can change the scope while you work. Call operator_scope_get before you touch a host`,
+    `you have not touched yet, and follow what it returns.`,
     ``,
     `You have a normal shell and these scanners on PATH: nuclei, subfinder, dnsx, httpx, katana,`,
     `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. Seeded inputs:`,
@@ -57,6 +57,7 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     `  • operator_chain_record when several findings combine into a bigger impact.`,
     `  • operator_asset_record (batched) for endpoints/hosts/urls you discover.`,
     `  • operator_screenshot_attach for browser evidence (drive chromium yourself; save a PNG, attach its path).`,
+    `  • operator_scope_get to read the current scope (it can change mid-run).`,
     ``,
     `Think about how to be efficient: don't run everything blindly, reuse what you already found, drop dead leads.`,
     `Stay strictly in scope. Begin.`,

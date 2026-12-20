@@ -72,7 +72,7 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 |---|---|---|
 | **Title** | `acme external` | Free text, for your own reference. |
 | **Goal** | `Find and chain vulns on the in-scope apps.` | Goes into the agent's briefing verbatim. |
-| **Scope** | one entry per line | The assets the agent may touch: domains, hosts/IPs, CIDRs, URLs. Its hard boundary — see below. |
+| **Scope** | one entry per line | The assets the agent may touch: hosts, `*.` wildcards, IPs, CIDRs, URLs. Its hard boundary — see below. |
 | **Context** | creds, test cards, logins, notes | Optional. Handed to the agent in its briefing so it can reach deeper (authenticated flows, payment paths). Use throwaway/test credentials. |
 | **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers. Pick one, or fill the model fields by hand. |
 | **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Prefilled from the profile; override if you like. |
@@ -83,16 +83,27 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 
 One entry per line. Each is read as one of four kinds:
 
-- **domain** (`example.com`) — covers that domain **and every subdomain and path under
-  it**. `example.com` includes `api.example.com` and `example.com/admin`, but not
-  `notexample.com` or `example.com.evil.com`.
-- **host** (`10.0.0.5`) — that exact host only.
-- **url** (`https://app.example.com/area`) — that URL and paths beneath it.
-- **cidr** (`10.0.0.0/24`) — any address in the range.
+| You write | It covers | It does not cover |
+| --- | --- | --- |
+| `example.com` or `10.0.0.5` | that exact host, any path or port | `api.example.com`, `notexample.com` |
+| `*.example.com` | every subdomain, any depth: `api.example.com`, `a.b.example.com` | `example.com` itself, `example.com.evil.com` |
+| `10.0.0.0/24` | every address in the range | anything outside it |
+| `https://app.example.com/area` | the URL's host, `app.example.com` | other hosts under `example.com` |
+
+Want a domain and all its subdomains? Write both lines, `example.com` and `*.example.com`.
+A host the agent turns up by itself (DNS, certificates, crawling) is not in scope unless a
+line covers it. A wildcard must sit at the start and cover more than a bare suffix, so
+`*.com` and `a.*.example.com` are refused, and the form tells you which lines it refused.
 
 Scope is the agent's primary rule: the briefing tells it to touch nothing outside the
-list. You can edit scope mid-run from the session header — it takes effect for the
-agent's next decisions.
+list. You can edit scope mid-run from the session overview. The agent is told to re-read
+it (with its `operator_scope_get` tool) before it touches a host it hasn't touched yet,
+so the edit reaches it at the next new host. This is an instruction, not a network
+block; no egress firewall is built yet.
+
+Sessions created before 0.1.1 read a plain domain as "the domain and all its
+subdomains". On upgrade those entries become exact hosts; add a `*.` line where you
+still want the subdomains.
 
 ### Spend and stopping
 

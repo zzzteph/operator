@@ -1,26 +1,21 @@
 /**
  * scope — the rule the operator enforces: whatever the user declares is in scope,
- * strictly. A domain entry means that domain AND everything under it (all
- * subdomains + paths); a host/url entry is exact; a CIDR matches an IP range.
+ * strictly, and nothing else.
  *
- * eTLD+1 derivation (registrable domain) extended for the operator's
- * declared-scope model. Pure, dependency-free, unit-testable.
+ *   example.com      that exact host only (any path or port), not its subdomains
+ *   *.example.com    any subdomain of example.com at any depth, not example.com itself
+ *   10.10.11.5       that one IP
+ *   10.10.11.0/24    every IP in the range
+ *   https://x.y/api  the URL's host
+ *
+ * Pure, dependency-free, unit-testable.
  */
 
-// Common multi-label public suffixes (need 3 labels for the registrable domain).
-// Not the full Public Suffix List — just the frequent country-code SLDs.
-const MULTI_SUFFIX = new Set<string>([
-  "co.uk","org.uk","gov.uk","ac.uk","me.uk","net.uk","sch.uk","ltd.uk","plc.uk",
-  "com.au","net.au","org.au","gov.au","edu.au","id.au",
-  "co.nz","org.nz","net.nz","govt.nz","ac.nz",
-  "co.za","org.za","net.za",
-  "com.br","net.br","gov.br","org.br",
-  "co.jp","or.jp","ne.jp","go.jp","ac.jp",
-  "co.in","net.in","org.in","gov.in","firm.in",
-  "com.cn","net.cn","org.cn","gov.cn",
-  "com.mx","com.ar","com.sg","com.tr","com.ua","com.pl","com.hk","com.tw",
-  "co.kr","or.kr","co.il","co.id",
-]);
+/** The rules above in one paragraph, for the agent's briefing and the UI. */
+export const SCOPE_RULES =
+  "A plain domain (example.com) is that exact host only, not its subdomains. " +
+  "*.example.com is any subdomain of example.com at any depth, but not example.com itself. " +
+  "An IP is that one address, a CIDR is the whole range, and a URL covers its host.";
 
 const HOST_RE = /^[a-z0-9._-]+$/;
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -45,18 +40,14 @@ export function isIp(v: string): boolean {
   return m.slice(1).every((o) => Number(o) <= 255);
 }
 
-/** Registrable domain (eTLD+1) of a host, e.g. api.staging.example.co.uk -> example.co.uk. */
-export function registrableDomain(host: string): string {
-  const h = hostOf(host);
-  if (!h || isIp(h)) return h;
-  const parts = h.split(".");
-  if (parts.length <= 2) return h;
-  const last2 = parts.slice(-2).join(".");
-  if (MULTI_SUFFIX.has(last2)) return parts.slice(-3).join(".");
-  return last2;
-}
+// "domain" is the old meaning (domain + all subdomains). Stored entries are rewritten to
+// "host" on open (see store.migrate); it is still matched as an exact host just in case.
+export type ScopeEntryKind = "host" | "wildcard" | "url" | "cidr" | "domain";
 
-export type ScopeEntryKind = "domain" | "host" | "url" | "cidr";
+/** Short human label for an entry kind. */
+export function scopeKindLabel(kind: string): string {
+  return ({ host: "exact host", domain: "exact host", wildcard: "any subdomain", url: "URL host", cidr: "IP range" } as Record<string, string>)[kind] ?? kind;
+}
 export interface ScopeEntry { kind: ScopeEntryKind; value: string; }
 
 /** Parse a raw scope line the user typed into a typed entry. */
@@ -66,16 +57,31 @@ export function parseScopeEntry(raw: string): ScopeEntry | null {
   if (v.includes("/") && IPV4_RE.test(v.split("/")[0]!) && /^\d{1,2}$/.test(v.split("/")[1] ?? "")) {
     return { kind: "cidr", value: v };
   }
-  if (v.includes("://")) return { kind: "url", value: v };
+  // *.example.com (optionally written with a scheme): every subdomain, not the apex.
+  const bare = v.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+  if (bare.startsWith("*.")) {
+    const base = hostOf(bare.slice(2));
+    return base && !isIp(base) ? { kind: "wildcard", value: "*." + base } : null;
+  }
+  if (v.includes("*")) return null; // a wildcard anywhere else is not a scope we understand
+  if (v.includes("://")) return hostOf(v) ? { kind: "url", value: v } : null;
   const h = hostOf(v);
   if (!h) return null;
-  if (isIp(h)) return { kind: "host", value: h };
-  // A bare domain in scope means the domain + everything under it.
-  return { kind: "domain", value: h };
+  // A plain domain or IP is that exact host. Subdomains need an explicit *.domain line.
+  return { kind: "host", value: h };
+}
+
+function scopeLines(lines: string[] | string): string[] {
+  return (Array.isArray(lines) ? lines.map(String) : String(lines ?? "").split(/[\n,]/)).map((l) => l.trim());
+}
+
+/** Lines that are neither blank, a # comment, nor a scope entry we understand. */
+export function badScopeLines(lines: string[] | string): string[] {
+  return scopeLines(lines).filter((l) => l && !l.startsWith("#") && !parseScopeEntry(l));
 }
 
 export function parseScope(lines: string[] | string): ScopeEntry[] {
-  const arr = Array.isArray(lines) ? lines : lines.split(/[\n,]/);
+  const arr = scopeLines(lines);
   const out: ScopeEntry[] = [];
   const seen = new Set<string>();
   for (const l of arr) {
@@ -102,19 +108,20 @@ function ipInCidr(ip: string, cidr: string): boolean {
 
 /**
  * Is a target (URL or host) inside the declared scope? Strict: anything not
- * matched by an entry is out. A domain entry matches the domain and any
- * subdomain; a host/url entry matches that exact host; a CIDR matches the IP.
+ * matched by an entry is out. A host/url entry matches that exact host, a
+ * wildcard matches subdomains (not the apex), a CIDR matches the IP.
  */
 export function inScope(target: string, scope: ScopeEntry[]): boolean {
   const host = hostOf(target);
   if (!host) return false;
   for (const e of scope) {
     switch (e.kind) {
-      case "domain":
-        if (host === e.value || host.endsWith("." + e.value)) return true;
-        break;
       case "host":
+      case "domain":
         if (host === e.value) return true;
+        break;
+      case "wildcard":
+        if (host.endsWith(e.value.slice(1))) return true; // "*.example.com" → ".example.com"
         break;
       case "url": {
         const eh = hostOf(e.value);

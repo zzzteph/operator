@@ -309,8 +309,8 @@ async function newSession() {
       <div class="field"><label class="label" for="f-goal">Goal</label>
         <textarea class="textarea" id="f-goal" rows="2" placeholder="Find and chain vulnerabilities in the in-scope apps."></textarea></div>
       <div class="field"><label class="label" for="f-scope">Scope <span class="opt">— the assets it may touch, one per line</span></label>
-        <textarea class="textarea mono" id="f-scope" rows="5" placeholder="example.com&#10;10.10.11.5&#10;10.0.0.0/24&#10;https://app.example.com/api"></textarea>
-        <p class="help">Domains (with all their subdomains), single hosts or IPs, CIDR ranges and URLs. The agent treats this list as a hard rule; what goes on it is up to you.</p></div>
+        <textarea class="textarea mono" id="f-scope" rows="5" placeholder="example.com&#10;*.example.com&#10;10.10.11.5&#10;10.0.0.0/24"></textarea>
+        <p class="help"><span class="mono">example.com</span> is that one host. <span class="mono">*.example.com</span> is every subdomain under it, but not <span class="mono">example.com</span> itself, so list both if you want both. IPs, CIDR ranges and URLs work too. The agent treats this list as a hard rule; what goes on it is up to you.</p></div>
     </div>
   </section>
 
@@ -784,12 +784,13 @@ function renderOverview(b) {
   liveRefresh = debounce(() => { loadFeed().catch(() => {}); loadTop().catch(() => {}); }, 600);
   return Promise.all([loadTop(), loadPaths(), loadFeed()]);
 }
+const SCOPE_KIND = { host: "exact host", domain: "exact host", wildcard: "any subdomain, not the bare domain", url: "URL host", cidr: "IP range" };
 function paintScope() {
   const el = $("ov-scope"); if (!el) return;
   const scope = JSON.parse(cur.session.scope_json || "[]");
   el.innerHTML = scope.length
-    ? `<div class="pills">${scope.map((e) => `<span class="pill mono break" title="${esc(e.kind)}" style="height:auto;min-height:22px;white-space:normal">${esc(e.value)}</span>`).join("")}</div>
-       <p class="help mt-3">A domain covers all its subdomains. Anything else is off-limits to the agent.</p>`
+    ? `<div class="pills">${scope.map((e) => `<span class="pill mono break" title="${esc(SCOPE_KIND[e.kind] || e.kind)}" style="height:auto;min-height:22px;white-space:normal">${esc(e.value)}</span>`).join("")}</div>
+       <p class="help mt-3">A plain domain is that one host; <span class="mono">*.domain</span> is its subdomains. Anything not listed is off-limits to the agent.</p>`
     : `<p class="muted">Nothing in scope. The agent won't touch any target until you add one.</p>`;
 }
 function editScope() {
@@ -798,7 +799,7 @@ function editScope() {
   btn.classList.add("hidden");
   el.innerHTML = `<label class="label" for="scope-ta">One entry per line</label>
     <textarea class="textarea mono" id="scope-ta" rows="6">${esc(scope.map((e) => e.value).join("\n"))}</textarea>
-    ${cur.session.status === "running" ? `<p class="help">The running agent picks up the new scope on its next check.</p>` : ""}
+    <p class="help"><span class="mono">example.com</span> is that one host; <span class="mono">*.example.com</span> is its subdomains, not the bare domain.${cur.session.status === "running" ? " The running agent is told to re-read scope before each new host, so it sees the change at its next one." : ""}</p>
     <div class="actions mt-3"><button class="btn btn-primary btn-sm" id="scope-save">Save scope</button>
       <button class="btn btn-ghost btn-sm" id="scope-cancel">Cancel</button><span class="note err" id="scope-err"></span></div>`;
   $("scope-ta").focus();

@@ -39,7 +39,7 @@ externalised so a human can read it live.
 │  operator  (this product — TypeScript / Bun)                 │
 │  • web UI (session config, workspace tabs, cost, stop)       │
 │  • orchestrator: drives the agent engine via its SDK         │
-│  • plugin: recorder tools + scope-gated tool wrappers        │
+│  • recorder MCP: hypotheses, findings, chains, scope_get     │
 │  • store: sessions, hypotheses, findings, chains, events     │
 └───────────────┬───────────────────────────┬─────────────────┘
                 │ in-process SDK             │ bundled binaries
@@ -51,7 +51,7 @@ externalised so a human can read it live.
         └────────────────┘          └──────────────────┘
 ```
 
-- **operator** owns only the dumb guardrails (scope gate, kill switch) and the
+- **operator** owns only the dumb guardrails (the scope it hands the agent, the kill switch) and the
   observability — including the live spend meter. Inside the fence, the agent is free.
 - **The agent engine** owns what to test, in what order, how to chain, when to drop
   a dead lead. This is the intelligence. It also **writes its own tooling** for
@@ -103,8 +103,8 @@ directly, and **writes its own glue/scripts** (its own fuzzer, crawler, role-dif
 swagger/graphql probing) whenever it wants. We pre-build **no wrappers** — the
 model builds better, task-specific tooling itself.
 - Scope is **not** enforced per tool call (the agent runs tools we didn't write).
-  It's enforced at the **network egress** — see §8. That frees the agent to run
-  anything while still making off-scope hosts physically unreachable.
+  It is held by the briefing and the `operator_scope_get` tool. A network-egress
+  backstop is designed but not built — see §8.
 - Output size is the agent's own concern; if a scan floods its context it will trim
   on its next step. We don't police it. (We seed a subdomain wordlist and a payload
   set as plain data files so it starts from good inputs.)
@@ -116,7 +116,7 @@ model builds better, task-specific tooling itself.
 | Upstream **binaries**: nuclei(+templates), subfinder, dnsx, httpx, katana, sqlmap, nmap, trufflehog | Fuzzing, injection detection, SPA crawl logic, role/authz diffing, swagger & graphql probing, endpoint extraction, archive pulls — all per-session, tailored |
 | **chromium** (+ a one-line `screenshot` helper) | The browser driving script (navigate/click/capture), unless it uses the helper |
 | Runtimes: bun, python3, curl/jq/git | — |
-| A small **vendored scope library** (~80 lines: eTLD+1, wildcards), as input to the egress allowlist | — |
+| A small **scope module** (`src/scope.ts`: exact hosts, `*.` wildcards, CIDRs, URLs) that parses and checks what you type | — |
 | **Data assets:** subdomain wordlist, payload set (files, no code) | — |
 
 Everything mechanical beyond that, the model writes for the task in front of it.
@@ -128,8 +128,9 @@ Session
   id, title, status(configuring|running|stopped|done|error)
   config: { model, gateway{baseUrl,key?}, mcpServers[],
             goalText, scope{entries[]}, context(vaultRef) }
-  // scope.entries: each is a domain (= that domain + all subdomains/paths), host, url, or CIDR.
-  // User-declared, strict, editable mid-session. No websearch (off-scope by definition).
+  // scope.entries: host (exact), wildcard (*.domain = its subdomains, not the domain), url
+  // (its host), or CIDR. User-declared, strict, editable mid-session (the agent re-reads it
+  // with operator_scope_get). No websearch (off-scope by definition).
   cost: { usd, tokensIn, tokensOut, steps }, createdAt, startedAt, endedAt
 
 Hypothesis
@@ -160,32 +161,34 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
 
 ## 7. Session lifecycle
 
-1. **Configure** (UI form): model, gateway, MCP servers, scope hosts, goal
-   kind + text, context (creds/cards/logins). A saved profile prefills model and type.
+1. **Configure** (UI form): model, gateway, MCP servers, scope, goal, context
+   (creds/cards/logins). A saved profile prefills the model and endpoint.
 2. **Start**: generate workspace + `opencode.jsonc`, `sessions.create`,
    `sessions.prompt` with the seed (goal + scope + "use the recorder tools").
 3. **Run**: stream events → persist → UI updates. Agent proposes/tests hypotheses,
    records findings/chains/screenshots, optimises its own actions.
-4. **Guard**: scope gate refuses off-scope targets; spend is recorded and shown live.
+4. **Guard**: the briefing fences the agent to the scope, and it re-reads scope before
+   each new host; spend is recorded and shown live.
 5. **Stop**: user hits Stop → `AbortSignal` → session ends, child procs killed.
 
 ## 8. Guardrails (bound the agent, never steer it)
 
 - **Scope is a rule you declare, and it's strict.** Whatever you put in scope is the
-  rule; the agent stays strictly inside it and touches nothing outside. Entries are
-  **domain-granular**: a domain in scope means that domain **and everything under it**
-  (all subdomains and paths) — but only that. Specific hosts, URLs or CIDRs can narrow
-  it. Scope + context + goal go into the agent's briefing and it treats the scope as
-  the fence it keeps itself inside. **You can edit scope anytime, including mid-session,
-  and the change applies to the running session.** Strictly on scope also means **no
+  rule; the agent stays strictly inside it and touches nothing outside. A plain domain
+  is **that exact host**; `*.example.com` is **its subdomains** (not the domain itself);
+  IPs, CIDRs and URLs mean what they say. A host the agent discovers is out unless a
+  line covers it. Scope + context + goal go into the agent's briefing and it treats the
+  scope as the fence it keeps itself inside. **You can edit scope mid-session:** the
+  briefing tells the agent to call `operator_scope_get` before each new host, so it
+  picks the edit up there. Strictly on scope also means **no
   websearch** — the agent doesn't reach a search engine outside your scope; it
   researches from what's inside the fence.
 - **Network backstop — not built.** Today scope is held by the agent's instructions
   alone, and the scope list is the operator's responsibility. If it is ever added: an LLM occasionally wanders (a crawled
   third-party link, a CDN, a redirect to another domain), and this tool holds real
   scanners, so a wrong step scans an unauthorized host. A cheap egress firewall
-  (resolve the allowlist — exact hosts + wildcard domains via the vendored eTLD+1
-  logic — permit those, drop the rest) sits *behind* the agent's rule as a seatbelt.
+  (resolve the allowlist — exact hosts and `*.` wildcard domains from the scope
+  module — permit those, drop the rest) sits *behind* the agent's rule as a seatbelt.
   It never constrains the agent inside scope. One behaviour for every session; there
   are no session types to key it off.
 - **Spend is visible, not capped.** There are no preset budget limits. The engine's
@@ -222,7 +225,7 @@ browser dialog: details expand in place, edits and confirmations happen inline.
   hypotheses, spend), then one table: status, per-severity counts, confirmed/raised,
   spend, created. Filter by status, search, sort any column.
 - **New session** — four short steps: model (profile, with an optional endpoint/model
-  override), target (title, type, goal, scope), context, extra MCP tools.
+  override), target (title, goal, scope), context, extra MCP tools.
 - **Profiles** — saved provider + endpoint + key + model, each verified against the live
   endpoint on save (shows key set / verified); re-test or delete inline.
 - **Session workspace** — header with status, model, scope size, Start/Stop; a KPI row
@@ -252,7 +255,7 @@ One image: Bun runtime + operator (orchestrator + UI) + the agent engine + **ups
 binaries installed directly** (nuclei & templates, httpx, katana, subfinder, dnsx,
 sqlmap, trufflehog, nmap) + Chromium + python3. `tini` as PID 1 (reaps the agent's
 child processes). A volume holds the store and per-session workspaces. The optional
-per-session egress firewall enforces scope (§8). Published to GHCR as a multi-arch
+per-session egress firewall is designed but not built (§8). Published to GHCR as a multi-arch
 manifest (amd64 + arm64), each architecture built on its own native runner.
 
 ## 11. UI vocabulary note
@@ -274,6 +277,6 @@ only as a loose word for the screen, not a column layout.
 - Store: SQLite now; Postgres later for multi-user?
 - Vault: encrypt at rest, or rely on container isolation for the first cut?
 
-Resolved: **websearch off** (strictly on-scope); scope is user-declared,
-domain-granular, strict, and editable mid-session; hypotheses are one sorted list, not
+Resolved: **websearch off** (strictly on-scope); scope is user-declared and strict
+(a plain domain is that host, `*.domain` its subdomains) and editable mid-session; hypotheses are one sorted list, not
 a kanban board; spend is shown live with no preset caps; the name is **operator**.

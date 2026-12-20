@@ -46,9 +46,11 @@ environment.) If an endpoint does not report a dollar cost, the session meter sh
 
 1. **New session.** A title and a goal in plain words — "find and chain vulns on the in-scope apps".
    Pick a saved profile and the model and key come with it.
-2. **Scope:** the assets it may touch, one per line. A domain covers all of its subdomains;
-   single hosts, IPs, CIDR ranges and URLs work too, so five lab machines are five lines. The
-   agent stays inside the list, and you can change it while it runs.
+2. **Scope:** the assets it may touch, one per line. `example.com` is that one host and
+   nothing else. `*.example.com` is every subdomain under it, but not `example.com` itself, so
+   put both lines in if you want both. IPs, CIDR ranges and URLs work too, so five lab machines
+   are five lines. You can change the list while it runs; the agent re-reads it before it
+   touches a host it hasn't touched yet.
 3. **Context** (optional) — creds, test cards, logins the agent may use to reach deeper. Use
    throwaway ones.
 4. **Start.**
@@ -92,7 +94,8 @@ away. There are no preset caps to guess up front; you watch the spend and decide
 ## Authorization
 
 Only run operator against systems you are allowed to test. It runs real scanners and sends real
-traffic to whatever is in scope.
+traffic to whatever is in scope. Scope is held by the agent's instructions; nothing at the network
+level stops it yet, so keep the list tight.
 
 ## From source
 

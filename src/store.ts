@@ -6,6 +6,7 @@
  */
 import { Database } from "bun:sqlite";
 import * as log from "./log.ts";
+import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -103,6 +104,15 @@ function migrate(d: Database) {
   // a scope, so the column goes; older databases drop it here.
   try { d.exec("ALTER TABLE sessions DROP COLUMN goal_kind"); } catch { /* already gone */ }
   try { d.exec("ALTER TABLE profiles DROP COLUMN goal_kind"); } catch { /* already gone */ }
+  // A plain domain used to mean "and every subdomain". It now means that exact host;
+  // subdomains need an explicit *.domain entry. Rewrite old entries to the new kind.
+  const legacy = d.query(`SELECT id, scope_json FROM sessions WHERE scope_json LIKE '%"kind":"domain"%'`).all() as { id: string; scope_json: string }[];
+  for (const r of legacy) {
+    let entries: ScopeEntry[];
+    try { entries = JSON.parse(r.scope_json); } catch { continue; }
+    const next = entries.map((e) => e.kind === "domain" ? parseScopeEntry(e.value) ?? { kind: "host" as const, value: e.value } : e);
+    d.query("UPDATE sessions SET scope_json = ? WHERE id = ?").run(JSON.stringify(next), r.id);
+  }
 }
 
 // ---- secrets: server-only. value is never serialized to the browser. ----

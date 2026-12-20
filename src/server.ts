@@ -8,7 +8,7 @@
 import * as store from "./store.ts";
 import * as log from "./log.ts";
 import * as auth from "./auth.ts";
-import { parseScope } from "./scope.ts";
+import { badScopeLines, parseScope } from "./scope.ts";
 import { verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
 
@@ -18,6 +18,8 @@ store.open();
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const bad = (msg: string, status = 400) => json({ error: msg }, status);
+const scopeError = (lines: string[]) =>
+  `${lines.length === 1 ? "This scope line isn't" : "These scope lines aren't"} a domain, *.domain, IP, CIDR or URL: ${lines.join(", ")}`;
 
 function pageParams(u: URL): store.PageQuery {
   const g = (k: string) => u.searchParams.get(k) ?? undefined;
@@ -176,6 +178,8 @@ const server = Bun.serve({
       if (p === "/api/sessions" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;
         if (!b.title || !b.goalText) return bad("title and goalText are required");
+        const rejected = badScopeLines(b.scope ?? []);
+        if (rejected.length) return bad(scopeError(rejected));
         const scope = parseScope(b.scope ?? []);
         // A profile supplies the endpoint, model, MCP and (via the secrets table) the
         // key; the form may still override the endpoint/model. The key is never echoed.
@@ -222,6 +226,8 @@ const server = Bun.serve({
 
         if (sub === "scope" && req.method === "PATCH") {
           const b = await req.json().catch(() => ({})) as any;
+          const rejected = badScopeLines(b.scope ?? []);
+          if (rejected.length) return bad(scopeError(rejected));
           store.setScope(id, JSON.stringify(parseScope(b.scope ?? [])));
           store.logEvent(id, "scope.edit", { scope: b.scope });
           return json({ ok: true });

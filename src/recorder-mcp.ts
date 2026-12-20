@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import * as store from "./store.ts";
+import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 
 const SESSION = process.env.OPERATOR_SESSION;
 if (!SESSION) { console.error("recorder-mcp: OPERATOR_SESSION not set"); process.exit(1); }
@@ -107,6 +108,20 @@ server.registerTool("asset_record", {
   const n = store.recordAssets(SESSION!, assets);
   store.logEvent(SESSION!, "asset.record", { count: n }, "asset_record");
   return ok(`recorded ${n} assets`);
+});
+
+// The operator can edit scope while a run is going. The briefing only carries the
+// scope at start, so the agent re-reads it here before touching a new host.
+server.registerTool("scope_get", {
+  title: "Read the current scope",
+  description: "Return the current scope. The operator can change it while you work: call this before you touch " +
+    "a host you have not touched yet, and treat what it returns as the rule.",
+  inputSchema: {},
+}, async () => {
+  const s = store.getSession(SESSION!);
+  const scope = JSON.parse(s?.scope_json || "[]") as ScopeEntry[];
+  const lines = scope.map((e) => `- ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
+  return ok(`${lines || "(empty — nothing is in scope; stop)"}\n\n${SCOPE_RULES}`);
 });
 
 server.registerTool("note_write", {
