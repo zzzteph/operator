@@ -721,6 +721,7 @@ async function sessionView(id) {
       <div class="actions" id="run-btns"></div>
     </header>
     <div id="banner"></div>
+    <div id="quiet-bar"></div>
     <div id="demo-bar"></div>
     <div id="del-bar"></div>
     <section class="kpis six" id="kpis" aria-label="Session totals"></section>
@@ -740,6 +741,7 @@ async function sessionView(id) {
     paintHeader(); paintKpis(); paintTabs();
     if (was !== d.session.status) paintProfileRow();
     if (was !== "error" && d.session.status === "error" && d.session.error) banner("err", `<b>The run stopped with an error.</b> ${esc(d.session.error)}`);
+    paintQuiet(d.quiet);
     liveRefresh();
   };
 }
@@ -801,6 +803,18 @@ function toggleDeleteBar() {
       location.hash = "#/";
     } catch (e) { el.innerHTML = ""; banner("err", `<b>Couldn't delete the session.</b> ${esc(e.message)}`); }
   };
+}
+
+// Shown while the latest thing in the run is a long silence from the agent.
+function paintQuiet(minutes) {
+  const el = $("quiet-bar"); if (!el) return;
+  const on = minutes > 0 && cur?.session?.status === "running";
+  if (!on) { el.innerHTML = ""; return; }
+  if (el.dataset.m === String(minutes) && el.innerHTML) return;
+  el.dataset.m = String(minutes);
+  el.innerHTML = `<div class="banner warn" role="status"><div class="msg"><b>No word from the agent for ${num(minutes)} minutes.</b>
+    Usually the model provider is slow or not answering. The engine gives up on a silent model call after 15 minutes and
+    retries it up to 4 times, then the run ends with an error. Press Stop if you'd rather not wait.</div></div>`;
 }
 
 function banner(kind, html) {
@@ -1073,11 +1087,50 @@ function describe(e) {
     const out = String(p.output || "").trim();
     return ["", `↳ <b>${esc(e.tool || p.tool || "tool")}</b> ${out ? `<span class="mono">${esc(short(out, 400))}</span>` : `<span class="muted">returned nothing</span>`}`];
   }
-  if (t.startsWith("session.tool")) return ["tool", `<b>${esc(e.tool || p.tool || "Tool call")}</b>${p.input ? ` <span class="mono">${esc(toolArgs(p.input))}</span>` : ""}`];
+  if (t === "session.tool.called" || t.startsWith("session.tool")) {
+    const tool = e.tool || p.tool || "tool", args = p.input ? toolArgs(p.input) : "";
+    const head = p.intent ? `<span class="intent">${esc(short(p.intent.replace(/\s+/g, " "), 300))}</span>` : `<b>${esc(toolLabel(tool, p.input))}</b>`;
+    return ["tool", `${head}<span class="cmd"><span class="t">${esc(tool)}</span>${args ? ` <span class="mono">${esc(args)}</span>` : ""}</span>`];
+  }
+  if (t === "agent.said") return ["say", `<span class="say">${esc(short(p.text || "", 600))}</span>`];
+  if (t === "guard.repeat") return ["warn", `<b>Same call ${num(p.times)} times</b> — told the agent to use what it has and change approach <span class="cmd"><span class="mono">${esc(short(p.call || "", 200))}</span></span>`];
+  if (t === "guard.drift") return ["warn", `<b>${num(p.calls)} tool calls with nothing recorded</b> — told the agent to take stock and pick the next lead`];
+  if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
+  if (t === "guard.question") return ["warn", `<b>Asked a question</b>${p.title ? ` “${esc(short(p.title, 200))}”` : ""} — nobody answers during a run; told to decide and carry on`];
+  if (t === "guard.quiet") return ["warn", `<b>No word from the agent for ${num(p.minutes)} min</b> — it may be waiting on the model provider`];
+  if (t === "guard.error") return ["err", `Couldn't reach the agent: ${esc(short(p.error || "", 200))}`];
+  if (t === "model.retry") return ["warn", `Model call failed, retrying${p.attempt ? ` (attempt ${num(p.attempt)})` : ""}${p.error ? `: ${esc(short(p.error, 160))}` : ""}`];
   return ["", `<span class="mono">${esc(t)}</span> <span class="mono">${esc(short(p, 100))}</span>`];
 }
 // The part of a tool call's arguments a person wants to read: the command, URL, path or
 // query, else the arguments as compact key=value pairs.
+// A plain name for what a command does, for tool calls the agent didn't explain.
+const CMD_LABEL = [
+  [/^(nmap|masscan|naabu|rustscan)$/, "Port scan"], [/^nuclei$/, "Template scan"], [/^(subfinder|amass|assetfinder|findomain)$/, "Subdomain discovery"],
+  [/^(dnsx|dig|host|nslookup|massdns|puredns)$/, "DNS lookup"], [/^httpx$/, "HTTP probe"], [/^(katana|gospider|hakrawler|gau|waybackurls)$/, "Crawl for URLs"],
+  [/^sqlmap$/, "SQL injection test"], [/^(ffuf|gobuster|feroxbuster|dirsearch|wfuzz)$/, "Content discovery"], [/^(curl|wget|http|xh)$/, "HTTP request"],
+  [/^(trufflehog|gitleaks)$/, "Secret scan"], [/^(chromium|chromium-browser|google-chrome)$/, "Browser"], [/^(python3?|node|bun|deno|ruby|perl|go)$/, "Run a script"],
+  [/^(cat|head|tail|less|grep|rg|jq|ls|find|wc|sort|uniq|awk|sed|cut)$/, "Look through output"], [/^(whatweb|wafw00f|wappalyzer)$/, "Fingerprint"],
+  [/^(openssl|sslscan|testssl\.sh|tlsx)$/, "TLS check"], [/^(nc|ncat|netcat|socat|telnet)$/, "Raw connection"], [/^whois$/, "WHOIS lookup"],
+  [/^(echo|printf|tee|mkdir|cp|mv|touch|cd)$/, "Prepare files"],
+];
+function toolLabel(tool, input) {
+  const t = String(tool || "").toLowerCase();
+  if (t === "read") return "Read a file";
+  if (t === "write" || t === "edit") return "Write a file";
+  if (t === "grep" || t === "glob") return "Search files";
+  if (t === "webfetch") return "Fetch a page";
+  const cmd = typeof input?.command === "string" ? input.command : typeof input?.cmd === "string" ? input.cmd : "";
+  if (!cmd) return tool || "Tool call";
+  // first real program: skip env assignments and wrappers like sudo/timeout/env
+  const words = cmd.trim().split(/[\s|;&]+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length && (/^[A-Z_][A-Z0-9_]*=/.test(words[i]) || /^(sudo|timeout|env|nice|nohup|time|stdbuf|xargs)$/.test(words[i]) || /^-|^\d+[smh]?$/.test(words[i]))) i++;
+  const prog = (words[i] || "").split("/").pop();
+  for (const [re, label] of CMD_LABEL) if (re.test(prog)) return label;
+  return prog ? `Run ${prog}` : "Shell command";
+}
+
 function toolArgs(input) {
   if (typeof input !== "object" || !input) return String(input ?? "");
   const pick = input.command ?? input.cmd ?? input.url ?? input.filePath ?? input.path ?? input.pattern ?? input.query;

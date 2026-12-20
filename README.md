@@ -127,6 +127,29 @@ guess up front; you watch the spend and decide.
 the run's working files. It asks once, inline, and stops a live run first. Take an export
 before if you want to keep the results.
 
+## When the agent gets stuck
+
+Nobody sits at a run to answer it, so operator makes sure it never waits for someone:
+
+- The agent can't open questions. If the engine asks for approval anyway (reading a `.env`, say),
+  operator says no at once and tells the agent to decide for itself and carry on. Both show up in
+  the feed.
+- Shell commands don't block it: the engine waits two minutes by default (ten at most), then moves
+  the command to the background and tells the agent when it's done.
+- A model call that goes silent is dropped by the engine after 15 minutes and retried, up to four
+  times; after that the run ends with an error. If nothing at all comes from the agent for 15
+  minutes, the session page says so, so you can Stop rather than wait.
+
+Loops get a nudge, not a kill switch. The same call made three times (then six, nine…), or forty
+tool calls without recording anything, puts a message in front of the agent at its next step:
+use what you have, change approach, take stock. The feed marks each nudge in amber. Whether a run
+that keeps going is worth it is still your call — there's no step limit, you press Stop.
+
+The feed also says what the agent is doing, not just which tool it ran. The agent is asked to put
+one sentence before each call ("Checking whether the order endpoint checks ownership…"), and that
+line leads the entry, with the command under it. Calls it didn't explain get a plain label from
+the command (port scan, crawl, HTTP request…).
+
 ## Authorization
 
 Only run operator against systems you are allowed to test. It runs real scanners and sends real

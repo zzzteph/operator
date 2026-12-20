@@ -521,6 +521,13 @@ export function boardOf(sessionId: string) {
   };
 }
 /** Highest event id for a session (0 if none) — lets the live stream notice new activity cheaply. */
+/** Minutes of silence if the session's latest event is the watchdog's "quiet" note, else 0. */
+export function quietMinutes(sessionId: string, lastEventId: number): number {
+  if (!lastEventId) return 0;
+  const r = open().query(`SELECT type, payload_json FROM events WHERE id=? AND session_id=?`).get(lastEventId, sessionId) as { type: string; payload_json: string } | null;
+  if (r?.type !== "guard.quiet") return 0;
+  try { return Number(JSON.parse(r.payload_json).minutes) || 0; } catch { return 0; }
+}
 export function lastEventId(sessionId: string): number {
   return ((open().query(`SELECT MAX(id) n FROM events WHERE session_id=?`).get(sessionId) as { n: number | null }).n) ?? 0;
 }
