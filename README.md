@@ -5,7 +5,7 @@ model endpoint. It does the recon, the testing, and the chaining on its own, and
 what it is trying as it goes — so you are not reading a wall of scanner output, you are watching
 it think.
 
-Everything shows up on one board: each hypothesis it forms, whether it confirmed or dropped it,
+Everything shows up on one screen: each hypothesis it forms, whether it confirmed or dropped it,
 the findings it stands behind, the endpoints it turned up, and the chains it built. You can stop
 it at any point, run several at once, and see what each one is spending.
 
@@ -62,10 +62,10 @@ their panel instead of breaking the layout.
 
 ## Profiles and extra tools
 
-Save the models you use as **profiles** — a model endpoint and a type — and pick one
-when you start a session instead of retyping it. You can also attach **MCP servers** to a run,
-local (a command) or remote (a URL), to hand the agent more tools. Full list of knobs is in
-[docs/CONFIG.md](docs/CONFIG.md).
+Save the setups you use as **profiles** — a model endpoint, a type, and any MCP servers — and
+pick one when you start a session instead of retyping it. **MCP servers**, local (a command) or
+remote (a URL), hand the agent more tools; attach them to a saved profile or to a one-off run.
+Full list of knobs is in [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Stop and cost
 

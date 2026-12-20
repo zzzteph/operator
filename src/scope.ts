@@ -3,12 +3,12 @@
  * strictly. A domain entry means that domain AND everything under it (all
  * subdomains + paths); a host/url entry is exact; a CIDR matches an IP range.
  *
- * Ported from boxcutter core/scope.py (eTLD+1 derivation) + extended for the
- * operator's declared-scope model. Pure, dependency-free, unit-testable.
+ * eTLD+1 derivation (registrable domain) extended for the operator's
+ * declared-scope model. Pure, dependency-free, unit-testable.
  */
 
 // Common multi-label public suffixes (need 3 labels for the registrable domain).
-// Not the full PSL — the frequent country-code SLDs, same set boxcutter ships.
+// Not the full Public Suffix List — just the frequent country-code SLDs.
 const MULTI_SUFFIX = new Set<string>([
   "co.uk","org.uk","gov.uk","ac.uk","me.uk","net.uk","sch.uk","ltd.uk","plc.uk",
   "com.au","net.au","org.au","gov.au","edu.au","id.au",
