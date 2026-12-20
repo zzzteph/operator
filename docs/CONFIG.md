@@ -24,7 +24,7 @@ sent to the browser**: the API only ever reports whether a key is set, not its v
 | `PORT` | `8080` | Port the web UI and API listen on. |
 | `OPERATOR_DB` | `./operator.db` | SQLite file. Everything — sessions, hypotheses, findings, endpoints, events — lives here. In the container it's `/data/operator.db`. |
 | `OPERATOR_WORK` | `/tmp/operator` | Parent folder for per-session working directories (one per run, where the agent's `opencode.jsonc` is written). In the container it's `/data/work`. |
-| `OPERATOR_PROVIDER_KEY` | — | Fallback API key, used when the session's profile has no key of its own. |
+| `OPERATOR_PROVIDER_KEY` | — | Fallback API key, used when a session has no profile or its profile has no key. |
 | `OPERATOR_KEY_<sessionId>` | — | Overrides the fallback for one session. Useful if different runs use different accounts. |
 | `DATA_DIR` | `/data` | Base data dir in the container (logs are written under it). |
 | `CHROMIUM_PATH` | `/usr/bin/chromium-browser` | Where the agent's headless Chromium lives (set in the image). |
@@ -74,8 +74,8 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 | **Goal** | `Find and chain vulns on the in-scope apps.` | Goes into the agent's briefing verbatim. |
 | **Scope** | one entry per line | The assets the agent may touch: hosts, `*.` wildcards, IPs, CIDRs, URLs. Its hard boundary — see below. |
 | **Context** | creds, test cards, logins, notes | Optional. Handed to the agent in its briefing so it can reach deeper (authenticated flows, payment paths). Use throwaway/test credentials. |
-| **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers. Pick one, or fill the model fields by hand (then there are no extra MCP servers). |
-| **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Prefilled from the profile; override if you like. |
+| **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers, read again at every start. Pick one, or fill the model fields by hand (then there are no extra MCP servers). |
+| **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Blank means the profile's. Set it only to pin this session to another endpoint. |
 | **Model id** | `deepseek-chat` | The model name that endpoint serves. |
 
 ### Scope
@@ -113,10 +113,10 @@ than guessing a cap up front.)
 
 ### The model key
 
-The key comes from the **profile** you pick — it's stored server-side when you save the
-profile (verified against the live endpoint first) and copied onto the session at start.
-With no profile, operator falls back to `OPERATOR_PROVIDER_KEY` (or
-`OPERATOR_KEY_<sessionId>`). Either way the key is used server-side only and never sent
+The key comes from the session's **profile**, read when the run starts — it's stored
+server-side when you save the profile (verified against the live endpoint first), and
+it isn't copied anywhere. With no profile, operator falls back to
+`OPERATOR_KEY_<sessionId>` or `OPERATOR_PROVIDER_KEY`. Either way the key is used server-side only and never sent
 to the browser. Right before a run starts, the key/endpoint/model are tested once more,
 so a revoked key fails fast with a clear message instead of a cryptic mid-run error.
 
@@ -126,8 +126,8 @@ so a revoked key fails fast with a clear message instead of a cryptic mid-run er
 
 A profile is a saved **provider type + endpoint URL + API key + model**, plus any
 **MCP servers** — in other words, the agent engine's setup. Set one up on the Profiles
-page; pick it on New session and the endpoint, model, key and MCP servers come with it
-(the model fields stay editable, the key stays on the server).
+page and pick it on New session. The session stores only which profile it's on, and
+reads the endpoint, model, key and MCP servers from it every time it starts.
 
 - **Type** picks a provider preset (DeepSeek, Qwen, GLM, Kimi, or OpenAI-compatible
   custom) and prefills the endpoint URL.
@@ -138,9 +138,12 @@ page; pick it on New session and the endpoint, model, key and MCP servers come w
   reports only `has_key`, never the value.
 - **Edit** loads a saved profile back into the form. Leave the key blank to keep the
   stored one; a changed key, endpoint or model has to pass verification again before
-  it's saved. MCP server changes reach the profile's existing sessions the next time
-  they start. The endpoint, model and key are copied into a session when it's created,
-  so changes to those apply to new sessions.
+  it's saved. Every session on the profile uses the edited version from its next start.
+- A session can pin its own endpoint or model (New session, "A different endpoint or
+  model for this session"). A pinned value wins over the profile and stays put when you
+  edit the profile; the Run configuration card marks it "set on this session".
+- **Deleting** a profile warns you how many sessions run on it. Those sessions can't
+  start until you give them another profile: Run configuration → Profile → Change.
 
 Good for the models you reach for often, e.g. one profile per provider:
 
@@ -163,8 +166,7 @@ into the session's generated `opencode.jsonc` alongside operator's own recorder
 server. The name `operator` is reserved for the recorder and can't be overridden. The
 agent is told in its briefing which extra servers are attached, so it knows to use
 them. A session reads its profile's list each time it starts, so to add or drop a server,
-edit the profile and restart the session. If the profile has been deleted, the session
-keeps the list it had when it was created. The session's **Run configuration** card
+edit the profile and restart the session. The session's **Run configuration** card
 shows which servers it runs with.
 
 ---

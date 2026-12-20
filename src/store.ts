@@ -18,7 +18,7 @@ export interface SessionRow {
   status: SessionStatus;
   goal_text: string;
   scope_json: string;            // ScopeEntry[]
-  config_json: string;           // model, endpoint (no secret), context, profileId, mcp
+  config_json: string;           // profileId, context; endpoint/model only as overrides or when there is no profile. Never the key
   cost_usd: number;
   tokens_in: number;
   tokens_out: number;
@@ -112,6 +112,29 @@ function migrate(d: Database) {
     try { entries = JSON.parse(r.scope_json); } catch { continue; }
     const next = entries.map((e) => e.kind === "domain" ? parseScopeEntry(e.value) ?? { kind: "host" as const, value: e.value } : e);
     d.query("UPDATE sessions SET scope_json = ? WHERE id = ?").run(JSON.stringify(next), r.id);
+  }
+
+  // One-time steps, numbered with SQLite's user_version.
+  const version = (d.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+  if (version < 1) {
+    // Sessions used to copy the profile's endpoint, model, key and MCP list when they were
+    // created. They now read them from the profile at each start, so drop the copies that
+    // still match the profile. A value that differs was a deliberate override and stays.
+    const rows = d.query("SELECT id, config_json FROM sessions").all() as { id: string; config_json: string }[];
+    for (const r of rows) {
+      let cfg: Record<string, any>;
+      try { cfg = JSON.parse(r.config_json || "{}"); } catch { continue; }
+      const prof = cfg.profileId ? d.query("SELECT * FROM profiles WHERE id=?").get(cfg.profileId) as ProfileRow | null : null;
+      if (!prof) continue; // no profile, or it's gone: the session keeps what it has
+      if (cfg.baseUrl === prof.base_url) cfg.baseUrl = "";
+      if (cfg.model === prof.model) cfg.model = "";
+      delete cfg.mcp;
+      d.query("UPDATE sessions SET config_json=? WHERE id=?").run(JSON.stringify(cfg), r.id);
+      const own = d.query("SELECT value FROM secrets WHERE ref=?").get(r.id) as { value: string } | null;
+      const theirs = d.query("SELECT value FROM secrets WHERE ref=?").get(prof.id) as { value: string } | null;
+      if (own && theirs && own.value === theirs.value) d.query("DELETE FROM secrets WHERE ref=?").run(r.id);
+    }
+    d.exec("PRAGMA user_version = 1");
   }
 }
 
@@ -220,19 +243,63 @@ export function getProfile(id: string): ProfileRow | null {
 
 export interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
 
+/** What a session runs on. Never carries the key; see sessionKey for that. */
+export interface EngineSetup {
+  profile: { id: string; name: string } | null;
+  profileMissing: boolean;        // it had a profile that has since been deleted
+  baseUrl: string; model: string;
+  overridden: { baseUrl: boolean; model: boolean }; // set on the session, not taken from the profile
+  servers: McpServer[];
+}
+
+function sessionCfg(s: SessionRow): { profileId?: string | null; baseUrl?: string; model?: string; mcp?: McpServer[] } {
+  try { return JSON.parse(s.config_json || "{}"); } catch { return {}; }
+}
+
 /**
- * The MCP servers a session runs with. They are part of the profile, so this is the
- * profile's list as it is now: edit the profile and the next start picks it up. If the
- * profile is gone (or the session predates this), it is the list saved at creation.
+ * The endpoint, model and MCP servers a session runs with, resolved now. A session on a
+ * profile takes them from the profile as it is today, so editing the profile changes
+ * the session's next start; the session's own endpoint or model, if set, win. A session
+ * without a profile (or whose profile was deleted) has only what it stored itself.
  */
-export function sessionMcp(s: SessionRow): { servers: McpServer[]; profile: { id: string; name: string } | null } {
-  let cfg: { profileId?: string | null; mcp?: McpServer[] } = {};
-  try { cfg = JSON.parse(s.config_json || "{}"); } catch { /* bad row: no servers */ }
+export function sessionEngine(s: SessionRow): EngineSetup {
+  const cfg = sessionCfg(s);
   const prof = cfg.profileId ? getProfile(cfg.profileId) : null;
-  if (!prof) return { servers: cfg.mcp ?? [], profile: null };
+  const own = { baseUrl: (cfg.baseUrl ?? "").trim(), model: (cfg.model ?? "").trim() };
+  if (!prof) {
+    return { profile: null, profileMissing: !!cfg.profileId, ...own,
+             overridden: { baseUrl: false, model: false }, servers: cfg.mcp ?? [] };
+  }
   let servers: McpServer[] = [];
   try { servers = JSON.parse(prof.mcp_json || "[]"); } catch { /* bad row: no servers */ }
-  return { servers, profile: { id: prof.id, name: prof.name } };
+  return {
+    profile: { id: prof.id, name: prof.name }, profileMissing: false,
+    baseUrl: own.baseUrl || prof.base_url, model: own.model || prof.model,
+    overridden: { baseUrl: !!own.baseUrl, model: !!own.model }, servers,
+  };
+}
+
+/** The API key a session runs with. Server-side only: never send this to a browser. */
+export function sessionKey(s: SessionRow): string {
+  const cfg = sessionCfg(s);
+  const prof = cfg.profileId ? getProfile(cfg.profileId) : null;
+  return (prof && getSecret(prof.id)) || getSecret(s.id) // a key stored on the session itself (older sessions)
+    || process.env[`OPERATOR_KEY_${s.id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
+}
+
+/** Point a session at another profile. Its own endpoint/model overrides are dropped. */
+export function setSessionProfile(s: SessionRow, profileId: string) {
+  const cfg = sessionCfg(s) as Record<string, unknown>;
+  cfg.profileId = profileId; cfg.baseUrl = ""; cfg.model = ""; delete cfg.mcp;
+  open().query(`UPDATE sessions SET config_json=? WHERE id=?`).run(JSON.stringify(cfg), s.id);
+  deleteSecret(s.id);
+}
+
+/** How many sessions use each profile. */
+export function profileUsage(): Record<string, number> {
+  const rows = open().query(`SELECT json_extract(config_json, '$.profileId') AS pid, COUNT(*) AS n
+                             FROM sessions WHERE pid IS NOT NULL GROUP BY pid`).all() as { pid: string; n: number }[];
+  return Object.fromEntries(rows.map((r) => [r.pid, r.n]));
 }
 export function createProfile(p: {
   name: string; model: string; providerID?: string; providerType?: string; baseUrl: string;

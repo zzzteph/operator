@@ -67,18 +67,22 @@ export async function start(id: string): Promise<void> {
   if (running.has(id)) return;
   const s = store.getSession(id);
   if (!s) throw new Error("no such session");
-  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; context?: string };
-  const mcp = store.sessionMcp(s).servers; // the profile's list as it is now
-  if (!cfg.model || !cfg.baseUrl) throw new Error("no model/provider configured");
+  const cfg = JSON.parse(s.config_json) as { providerID?: string; context?: string };
+  // Endpoint, model, key and MCP servers come from the session's profile as it is now
+  // (or from the session itself when it has no profile).
+  const engine = store.sessionEngine(s);
+  const { baseUrl, model } = engine, mcp = engine.servers;
+  if (engine.profileMissing && (!baseUrl || !model)) throw new Error("this session's profile was deleted — pick another profile for it in Run configuration");
+  if (!model || !baseUrl) throw new Error("no endpoint or model — pick a profile that has them");
 
-  // Key order: the session's own secret (copied from its profile), then per-session
-  // env override, then the global env key.
-  const apiKey = store.getSecret(id) || process.env[`OPERATOR_KEY_${id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
-  if (!apiKey) throw new Error("no provider API key — pick a profile with a key, or set OPERATOR_PROVIDER_KEY");
+  // Key order: the profile's key, a key stored on the session itself (older sessions),
+  // the per-session env override, then the global env key.
+  const apiKey = store.sessionKey(s);
+  if (!apiKey) throw new Error("no provider API key — give the profile a key, or set OPERATOR_PROVIDER_KEY");
 
   // Verify the key/endpoint/model right before launch, so a revoked key fails fast
   // with a clear message instead of a cryptic error mid-run.
-  const v = await verifyProvider({ baseUrl: cfg.baseUrl, apiKey, model: cfg.model, timeoutMs: 20000 });
+  const v = await verifyProvider({ baseUrl, apiKey, model, timeoutMs: 20000 });
   if (!v.ok) throw new Error(`model check failed — ${v.error}`);
 
   const scope = JSON.parse(s.scope_json) as ScopeEntry[];
@@ -105,8 +109,8 @@ export async function start(id: string): Promise<void> {
     provider: {
       [providerID]: {
         npm: "@ai-sdk/openai-compatible",
-        options: { baseURL: cfg.baseUrl, apiKey },
-        models: { [cfg.model]: {} },
+        options: { baseURL: baseUrl, apiKey },
+        models: { [model]: {} },
       },
     },
     mcp: { servers },
@@ -123,7 +127,7 @@ export async function start(id: string): Promise<void> {
 
   const session = await host.sessions.create({
     title: s.title,
-    model: { id: cfg.model, providerID },
+    model: { id: model, providerID },
     location: { directory: workspace },
   });
 

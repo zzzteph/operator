@@ -127,10 +127,10 @@ Everything mechanical beyond that, the model writes for the task in front of it.
 ```
 Session
   id, title, status(configuring|running|stopped|done|error)
-  config: { model, gateway{baseUrl,key?}, profileId, mcpServers[] (fallback copy),
-            goalText, scope{entries[]}, context(vaultRef) }
-  // mcpServers are the profile's, read again at each start; the copy is used only if
-  // the profile has been deleted.
+  config: { profileId, model?, gateway{baseUrl?}, goalText, scope{entries[]}, context(vaultRef) }
+  // The profile is resolved at each start: endpoint, model, key and MCP servers are the
+  // profile's as it is then. model/baseUrl on the session are pins that win over it
+  // (or, with no profile, the whole setup; the key then comes from the environment).
   // scope.entries: host (exact), wildcard (*.domain = its subdomains, not the domain), url
   // (its host), or CIDR. User-declared, strict, editable mid-session (the agent re-reads it
   // with operator_scope_get). No websearch (off-scope by definition).
@@ -164,9 +164,9 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
 
 ## 7. Session lifecycle
 
-1. **Configure** (UI form): profile (model, gateway, MCP servers), scope, goal, context
-   (creds/cards/logins). The model and endpoint can be overridden per session.
-2. **Start**: generate workspace + `opencode.jsonc`, `sessions.create`,
+1. **Configure** (UI form): profile (model, gateway, key, MCP servers), scope, goal,
+   context (creds/cards/logins). A session may pin its own model or endpoint.
+2. **Start**: read the profile as it is now, generate workspace + `opencode.jsonc`, `sessions.create`,
    `sessions.prompt` with the seed (goal + scope + "use the recorder tools").
 3. **Run**: stream events → persist → UI updates. Agent proposes/tests hypotheses,
    records findings/chains/screenshots, optimises its own actions.

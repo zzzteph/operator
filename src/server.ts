@@ -110,7 +110,8 @@ const server = Bun.serve({
       // The key lives in the secrets table, never on the row — list only reports whether
       // one is set (has_key), so the browser never receives it.
       if (p === "/api/profiles" && req.method === "GET") {
-        const rows = store.listProfiles().map((r) => ({ ...r, has_key: store.hasSecret(r.id) }));
+        const used = store.profileUsage();
+        const rows = store.listProfiles().map((r) => ({ ...r, has_key: store.hasSecret(r.id), sessions: used[r.id] ?? 0 }));
         return json(rows);
       }
       // Test an endpoint + key + model without saving anything. For an existing profile
@@ -204,22 +205,21 @@ const server = Bun.serve({
         const rejected = badScopeLines(b.scope ?? []);
         if (rejected.length) return bad(scopeError(rejected));
         const scope = parseScope(b.scope ?? []);
-        // A profile supplies the endpoint, model, MCP servers and (via the secrets table)
-        // the key; the form may still override the endpoint/model. MCP servers come from the
-        // profile only (they're read from it again at each start; this copy is the fallback
-        // if the profile is deleted). The key is never echoed.
+        // A session on a profile stores only the link: the endpoint, model, key and MCP
+        // servers are read from the profile at each start (store.sessionEngine). The form
+        // may set this session's own endpoint/model; blank, or equal to the profile's,
+        // means "the profile's". Without a profile the endpoint and model are the session's.
         const prof = b.profileId ? store.getProfile(String(b.profileId)) : null;
-        const baseUrl = String(b.baseUrl || prof?.base_url || "").trim();
-        const model = String(b.model || prof?.model || "").trim();
-        const mcp = prof ? normalizeMcp(JSON.parse(prof.mcp_json || "[]")) : [];
+        if (b.profileId && !prof) return bad("that profile no longer exists");
+        let baseUrl = String(b.baseUrl ?? "").trim(), model = String(b.model ?? "").trim();
+        if (prof && baseUrl === prof.base_url) baseUrl = "";
+        if (prof && model === prof.model) model = "";
         const context = typeof b.context === "string" ? b.context.slice(0, 20000) : "";
         // config_json never stores the API key — only non-secret shape.
-        const config = { model, providerID: "operator-llm", baseUrl, context, profileId: prof?.id ?? null, mcp };
+        const config = { model, providerID: "operator-llm", baseUrl, context, profileId: prof?.id ?? null };
         const id = store.createSession({
           title: b.title, goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
         });
-        // Copy the profile's key onto the session so the run uses it (still server-side only).
-        if (prof) { const k = store.getSecret(prof.id); if (k) store.setSecret(id, k); }
         return json({ id });
       }
 
@@ -231,9 +231,11 @@ const server = Bun.serve({
         if (!s) return bad("no such session", 404);
 
         if (!sub && req.method === "GET") {
-          // MCP servers are resolved from the profile, names and types only (no commands or env).
-          const { servers, profile } = store.sessionMcp(s);
-          return json({ session: s, counts: store.counts(id), mcp: { profile, servers: servers.map((x) => ({ name: x.name, type: x.type })) } });
+          // What it runs on, resolved from the profile now. MCP servers as names and types
+          // only (no commands or env); the key only as whether there is one.
+          const e = store.sessionEngine(s);
+          const engine = { ...e, servers: e.servers.map((x) => ({ name: x.name, type: x.type })), hasKey: !!store.sessionKey(s) };
+          return json({ session: s, counts: store.counts(id), engine });
         }
 
         if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));
@@ -252,6 +254,17 @@ const server = Bun.serve({
         }
         if (sub === "screenshots" && req.method === "GET")
           return json(store.listScreenshots(id).map(({ path, ...r }) => ({ ...r, file: path.split("/").pop() })));
+
+        // Run this session on another profile (e.g. its own was deleted). Not mid-run.
+        if (sub === "profile" && req.method === "PATCH") {
+          if (s.status === "running") return bad("stop the run before changing its profile", 409);
+          const b = await req.json().catch(() => ({})) as any;
+          const prof = b.profileId ? store.getProfile(String(b.profileId)) : null;
+          if (!prof) return bad("no such profile", 404);
+          store.setSessionProfile(s, prof.id);
+          store.logEvent(id, "profile.change", { profile: prof.name });
+          return json({ ok: true });
+        }
 
         if (sub === "scope" && req.method === "PATCH") {
           const b = await req.json().catch(() => ({})) as any;

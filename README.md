@@ -45,7 +45,7 @@ environment.) If an endpoint does not report a dollar cost, the session meter sh
 ## A session
 
 1. **New session.** A title and a goal in plain words — "find and chain vulns on the in-scope apps".
-   Pick a saved profile and the model and key come with it.
+   Pick a saved profile; the session runs on whatever that profile holds each time it starts.
 2. **Scope:** the assets it may touch, one per line. `example.com` is that one host and
    nothing else. `*.example.com` is every subdomain under it, but not `example.com` itself, so
    put both lines in if you want both. IPs, CIDR ranges and URLs work too, so five lab machines
@@ -82,8 +82,11 @@ Save the setups you use as **profiles** — a provider, its endpoint, an API key
 and pick one when you start a session instead of retyping it. operator verifies the key against
 the live endpoint before saving, so a saved profile is a working one; the saved profile shows
 **key set** and **✓ verified**. A profile is also where **MCP servers** go, local (a command)
-or remote (a URL), to hand the agent more tools; every session on that profile gets them, and
-picks up changes the next time it starts. Full list of knobs is in [docs/CONFIG.md](docs/CONFIG.md).
+or remote (a URL), to hand the agent more tools.
+
+A session doesn't copy any of this. It reads its profile every time it starts, so if you swap
+the key, move to a newer model or add a server, edit the profile and every session on it gets
+the change on its next run. Full list of knobs is in [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Stop and cost
 
