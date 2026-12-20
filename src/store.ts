@@ -217,6 +217,23 @@ export function listProfiles(): ProfileRow[] {
 export function getProfile(id: string): ProfileRow | null {
   return open().query(`SELECT * FROM profiles WHERE id=?`).get(id) as ProfileRow | null;
 }
+
+export interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
+
+/**
+ * The MCP servers a session runs with. They are part of the profile, so this is the
+ * profile's list as it is now: edit the profile and the next start picks it up. If the
+ * profile is gone (or the session predates this), it is the list saved at creation.
+ */
+export function sessionMcp(s: SessionRow): { servers: McpServer[]; profile: { id: string; name: string } | null } {
+  let cfg: { profileId?: string | null; mcp?: McpServer[] } = {};
+  try { cfg = JSON.parse(s.config_json || "{}"); } catch { /* bad row: no servers */ }
+  const prof = cfg.profileId ? getProfile(cfg.profileId) : null;
+  if (!prof) return { servers: cfg.mcp ?? [], profile: null };
+  let servers: McpServer[] = [];
+  try { servers = JSON.parse(prof.mcp_json || "[]"); } catch { /* bad row: no servers */ }
+  return { servers, profile: { id: prof.id, name: prof.name } };
+}
 export function createProfile(p: {
   name: string; model: string; providerID?: string; providerType?: string; baseUrl: string;
   mcp?: unknown; apiKey?: string; verifiedAt?: number | null;
@@ -228,6 +245,12 @@ export function createProfile(p: {
          JSON.stringify(p.mcp ?? []), p.verifiedAt ?? null, now());
   if (p.apiKey) setSecret(id, p.apiKey);
   return id;
+}
+export function updateProfile(id: string, p: {
+  name: string; model: string; providerType: string; baseUrl: string; mcp: unknown; verifiedAt: number | null;
+}) {
+  open().query(`UPDATE profiles SET name=?, model=?, provider_type=?, base_url=?, mcp_json=?, verified_at=? WHERE id=?`)
+    .run(p.name, p.model, p.providerType, p.baseUrl, JSON.stringify(p.mcp ?? []), p.verifiedAt, id);
 }
 export function deleteProfile(id: string) {
   open().query(`DELETE FROM profiles WHERE id=?`).run(id);

@@ -81,9 +81,9 @@ their box instead of breaking the layout.
 Save the setups you use as **profiles** — a provider, its endpoint, an API key and a model —
 and pick one when you start a session instead of retyping it. operator verifies the key against
 the live endpoint before saving, so a saved profile is a working one; the saved profile shows
-**key set** and **✓ verified**. You can also attach **MCP servers**, local (a command) or remote
-(a URL), to hand the agent more tools — on a saved profile or a one-off run. Full list of knobs
-is in [docs/CONFIG.md](docs/CONFIG.md).
+**key set** and **✓ verified**. A profile is also where **MCP servers** go, local (a command)
+or remote (a URL), to hand the agent more tools; every session on that profile gets them, and
+picks up changes the next time it starts. Full list of knobs is in [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Stop and cost
 

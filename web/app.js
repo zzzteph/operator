@@ -287,7 +287,7 @@ async function newSession() {
           </select></div>
           <a class="btn" href="#/profiles">Manage</a>
         </div>
-        <p class="help" id="f-prof-sum">The profile brings the endpoint, model, tools and key. The key never reaches the browser.</p>
+        <p class="help" id="f-prof-sum">${PROF_SUM_EMPTY}</p>
       </div>
       <details id="f-override" ${profiles.length ? "" : "open"}>
         <summary>Override endpoint or model</summary>
@@ -323,13 +323,6 @@ async function newSession() {
     </div>
   </section>
 
-  <section class="card step-card">
-    <div class="card-head"><span class="step-no">4</span><h2 class="card-title">Tools <span class="n">optional</span></h2></div>
-    <div class="card-body">
-      <div id="f-mcp"></div>
-      <p class="help mt-2">Extra MCP servers for this run. <b>local</b> runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); <b>remote</b> is a URL. The recorder is always attached.</p>
-    </div>
-  </section>
   </div>
 
   <div class="form-actions">
@@ -337,17 +330,18 @@ async function newSession() {
     <a class="btn btn-ghost" href="#/">Cancel</a>
     <button class="btn btn-primary" id="f-go">Create session</button>
   </div>`;
-  const mcp = mcpEditor("f-mcp");
   const pick = () => {
     const p = profiles.find((x) => x.id === $("f-profile").value);
     const sum = $("f-prof-sum");
-    if (!p) { sum.textContent = "The profile brings the endpoint, model, tools and key. The key never reaches the browser."; return; }
+    if (!p) { sum.innerHTML = PROF_SUM_EMPTY; return; }
     $("f-base").value = p.base_url || "";
     $("f-model").value = p.model || "";
-    mcp.set(JSON.parse(p.mcp_json || "[]"));
+    const servers = JSON.parse(p.mcp_json || "[]");
     sum.innerHTML = `<span class="mono">${esc(p.model || "no model")}</span> · <span class="mono">${esc(p.base_url || "no endpoint")}</span> · `
       + (p.has_key ? "key set" : `<span style="color:var(--c-med)">no key</span>`) + " · "
-      + (p.verified_at ? `<span style="color:var(--c-ok)">verified ${rel(p.verified_at)}</span>` : `<span style="color:var(--c-med)">not verified</span>`);
+      + (p.verified_at ? `<span style="color:var(--c-ok)">verified ${rel(p.verified_at)}</span>` : `<span style="color:var(--c-med)">not verified</span>`)
+      + "<br>MCP servers: " + (servers.length ? servers.map((m) => `<span class="mono">${esc(m.name)}</span>`).join(", ") : "none besides the recorder")
+      + ` — <a href="#/profiles">change them in the profile</a>`;
   };
   $("f-profile").onchange = pick;
   if (profiles.length === 1) { $("f-profile").value = profiles[0].id; pick(); }
@@ -361,15 +355,16 @@ async function newSession() {
       const { id } = await api("/api/sessions", json("POST", {
         title: val("f-title"), goalText: val("f-goal"), scope,
         profileId: val("f-profile") || undefined, context: $("f-context").value,
-        baseUrl: val("f-base"), model: val("f-model"), mcp: mcp.get(),
+        baseUrl: val("f-base"), model: val("f-model"),
       }));
       location.hash = "#/s/" + encodeURIComponent(id);
     } catch (e) { err.textContent = e.message; busy(btn, false); }
   };
 }
 
-// A small repeatable editor for custom MCP servers, shared by New session and
-// Profiles. Each row is a name, a type (local command / remote url) and one value;
+const PROF_SUM_EMPTY = "The profile brings the endpoint, model, key and MCP servers. The key never reaches the browser.";
+
+// A small repeatable editor for a profile's custom MCP servers. Each row is a name, a type (local command / remote url) and one value;
 // .get() returns the structured array the API expects, .set() loads one in.
 function mcpEditor(mountId) {
   const mount = $(mountId);
@@ -431,7 +426,8 @@ async function profilesView() {
   <div class="grid-2">
     <section class="card"><div class="card-head"><h2 class="card-title">Saved profiles <span class="n" id="prof-n"></span></h2></div>
       <div class="list" id="prof-list"></div></section>
-    <section class="card"><div class="card-head"><h2 class="card-title">New profile</h2></div>
+    <section class="card" id="p-form"><div class="card-head"><h2 class="card-title" id="p-form-title">New profile</h2>
+      <button class="btn btn-ghost btn-sm hidden" id="p-cancel">Cancel edit</button></div>
       <div class="card-body">
         <div class="field"><label class="label" for="p-name">Name</label>
           <input class="input" id="p-name" placeholder="DeepSeek · cheap"></div>
@@ -447,7 +443,8 @@ async function profilesView() {
         <div class="field"><label class="label" for="p-model">Model</label>
           <input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
         <div class="field"><span class="label">MCP servers <span class="opt">— optional</span></span>
-          <div id="p-mcp"></div></div>
+          <div id="p-mcp"></div>
+          <p class="help mt-2">Extra tools for every session on this profile. <b>local</b> runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); <b>remote</b> is a URL. The recorder is always attached. Sessions read this list each time they start.</p></div>
         <div class="form-actions">
           <p class="note busy" id="p-note" role="status"></p>
           <button class="btn" id="p-test">Test connection</button>
@@ -479,6 +476,7 @@ async function profilesView() {
             </div>
           </div>
           <div class="actions" style="flex:none">
+            <button class="btn btn-sm edit">Edit</button>
             <button class="btn btn-sm retest" ${p.has_key ? "" : "disabled title='No stored key to test'"}>Test</button>
             <button class="btn btn-sm btn-ghost del">Delete</button>
           </div>
@@ -490,6 +488,7 @@ async function profilesView() {
       const p = rows.find((r) => r.id === item.dataset.id);
       const rn = item.querySelector(".row-note");
       const rowNote = (cls, msg) => { rn.className = "note mt-2 row-note " + cls; rn.textContent = msg; };
+      item.querySelector(".edit").onclick = () => fillForm(p);
       item.querySelector(".retest").onclick = async (e) => {
         const btn = e.currentTarget;
         busy(btn, true); rowNote("busy", "Testing the stored key…");
@@ -514,16 +513,41 @@ async function profilesView() {
   };
   paint(await api("/api/profiles").catch(() => []));
 
+  // One form for both: empty for a new profile, or loaded with a saved one to edit it.
+  let editing = null;
+  const KEY_PH = "sk-…";
+  const fillForm = (p) => {
+    editing = p;
+    $("p-form-title").textContent = "Edit " + p.name;
+    $("p-cancel").classList.remove("hidden");
+    $("p-name").value = p.name; $("p-type").value = p.provider_type || "custom";
+    $("p-base").value = p.base_url || ""; $("p-model").value = p.model || "";
+    $("p-key").value = ""; $("p-key").placeholder = p.has_key ? "Leave blank to keep the stored key" : KEY_PH;
+    mcp.set(JSON.parse(p.mcp_json || "[]"));
+    setNote("", "");
+    $("p-form").scrollIntoView({ block: "start", behavior: "smooth" });
+    $("p-name").focus({ preventScroll: true });
+  };
+  const resetForm = () => {
+    editing = null;
+    $("p-form-title").textContent = "New profile";
+    $("p-cancel").classList.add("hidden");
+    ["p-name", "p-base", "p-key", "p-model"].forEach((id) => ($(id).value = ""));
+    $("p-key").placeholder = KEY_PH; $("p-type").value = "custom"; mcp.set([]);
+  };
+  $("p-cancel").onclick = () => { resetForm(); setNote("", ""); };
+
   const formVals = () => ({
     name: val("p-name"), providerType: $("p-type").value, baseUrl: val("p-base"),
     apiKey: $("p-key").value.trim(), model: val("p-model"), mcp: mcp.get(),
   });
   $("p-test").onclick = async () => {
     const v = formVals(), btn = $("p-test");
-    if (!v.baseUrl || !v.apiKey) return setNote("err", "Fill in the endpoint URL and API key to test.");
+    const stored = !v.apiKey && editing?.has_key;
+    if (!v.baseUrl || !(v.apiKey || stored)) return setNote("err", "Fill in the endpoint URL and API key to test.");
     busy(btn, true); setNote("busy", "Testing…");
     try {
-      const r = await api("/api/profiles/verify", json("POST", { baseUrl: v.baseUrl, apiKey: v.apiKey, model: v.model }));
+      const r = await api("/api/profiles/verify", json("POST", { baseUrl: v.baseUrl, apiKey: v.apiKey || undefined, profileId: stored ? editing.id : undefined, model: v.model }));
       setNote(r.ok ? "ok" : "err", r.ok ? `Works — ${r.detail || "the model answered"}` : `Failed — ${r.error}`);
     } catch (e) { setNote("err", e.message); }
     busy(btn, false);
@@ -531,12 +555,15 @@ async function profilesView() {
   $("p-save").onclick = async () => {
     const v = formVals(), btn = $("p-save");
     if (!v.name) return setNote("err", "Give the profile a name.");
-    busy(btn, true); setNote("busy", v.apiKey ? "Verifying and saving…" : "Saving…");
+    busy(btn, true); setNote("busy", v.apiKey || editing ? "Verifying and saving…" : "Saving…");
     try {
-      await api("/api/profiles", json("POST", v));
-      ["p-name", "p-base", "p-key", "p-model"].forEach((id) => ($(id).value = ""));
-      $("p-type").value = "custom"; mcp.set([]);
-      setNote("ok", v.apiKey ? "Saved and verified." : "Saved. Add a key to verify it.");
+      const was = editing;
+      const r = was
+        ? await api(`/api/profiles/${encodeURIComponent(was.id)}`, json("PUT", v))
+        : await api("/api/profiles", json("POST", v));
+      resetForm();
+      setNote("ok", was ? `Saved ${v.name}${r.verified ? "" : " (add a key to verify it)"}. MCP changes reach its sessions at their next start; endpoint, model and key changes apply to new sessions.`
+        : (r.verified ? "Saved and verified." : "Saved. Add a key to verify it."));
       paint(await api("/api/profiles"));
     } catch (e) { setNote("err", e.message); }
     busy(btn, false);
@@ -558,9 +585,9 @@ let liveRefresh = () => {};
 async function sessionView(id) {
   page();
   const tab = new URLSearchParams(location.hash.split("?")[1] || "").get("tab") || "overview";
-  const { session, counts } = await api(`/api/sessions/${encodeURIComponent(id)}`);
+  const { session, counts, mcp } = await api(`/api/sessions/${encodeURIComponent(id)}`);
   markNav("sessions");
-  cur = { id, session, counts, tab: TABS.some(([k]) => k === tab) ? tab : "overview", opts: {}, shots: null };
+  cur = { id, session, counts, mcp, tab: TABS.some(([k]) => k === tab) ? tab : "overview", opts: {}, shots: null };
   view.innerHTML = `
     <header class="page-head">
       <div class="lead">
@@ -702,7 +729,7 @@ function legend(keys, counts, colors, attr) {
 function renderOverview(b) {
   const c = cur.counts, s = cur.session;
   let cfg = {}; try { cfg = JSON.parse(s.config_json || "{}"); } catch {}
-  const mcp = cfg.mcp || [];
+  const mcp = cur.mcp || { servers: cfg.mcp || [], profile: null };
   b.innerHTML = `
   <div class="grid-2">
     <div class="stack">
@@ -735,7 +762,8 @@ function renderOverview(b) {
           <dt>Endpoint</dt><dd class="mono">${esc(cfg.baseUrl || "—")}</dd>
           <dt>Key</dt><dd>${cfg.profileId ? "from the chosen profile" : `<span class="mono">OPERATOR_PROVIDER_KEY</span>`}</dd>
           <dt>Scope enforcement</dt><dd>by the agent's instructions — there is no network-level block yet</dd>
-          <dt>MCP servers</dt><dd>${mcp.length ? `<span class="pills">${mcp.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}</dd>
+          <dt>MCP servers</dt><dd>${mcp.servers.length ? `<span class="pills">${mcp.servers.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}
+            <div class="muted">${mcp.profile ? `from the profile <a href="#/profiles">${esc(mcp.profile.name)}</a>, read again at each start` : "saved with the session"}</div></dd>
           <dt>Context</dt><dd>${cfg.context ? `${num(cfg.context.length)} characters <button class="btn btn-ghost btn-sm" id="ctx-toggle">Show</button>
             <pre class="code cfg-ctx hidden" id="ctx-body">${esc(cfg.context)}</pre>` : "none"}</dd>
         </dl></div></section>

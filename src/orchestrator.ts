@@ -19,7 +19,6 @@ import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 
 interface Running { host: any; abort: AbortController; }
-interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
 const running = new Map<string, Running>();
 
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
@@ -68,7 +67,8 @@ export async function start(id: string): Promise<void> {
   if (running.has(id)) return;
   const s = store.getSession(id);
   if (!s) throw new Error("no such session");
-  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; context?: string; mcp?: McpServer[] };
+  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; context?: string };
+  const mcp = store.sessionMcp(s).servers; // the profile's list as it is now
   if (!cfg.model || !cfg.baseUrl) throw new Error("no model/provider configured");
 
   // Key order: the session's own secret (copied from its profile), then per-session
@@ -87,10 +87,10 @@ export async function start(id: string): Promise<void> {
 
   // Per-session opencode config: OpenAI-compatible provider + the recorder MCP, websearch off (strict scope).
   const providerID = cfg.providerID || "operator-llm";
-  // Any MCP servers the user attached to this run, plus the recorder (which always
-  // wins the "operator" name so a custom server can't shadow it).
+  // The profile's MCP servers, plus the recorder (which always wins the "operator"
+  // name so a custom server can't shadow it).
   const servers: Record<string, unknown> = {};
-  for (const m of cfg.mcp ?? []) {
+  for (const m of mcp) {
     servers[m.name] = m.type === "remote"
       ? { type: "remote", url: m.url, enabled: true }
       : { type: "local", command: m.command, environment: m.env ?? {}, enabled: true };
@@ -162,7 +162,7 @@ export async function start(id: string): Promise<void> {
   })();
 
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
-  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, (cfg.mcp ?? []).map((m) => m.name), cfg.context ?? "") }, { signal: abort.signal })
+  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, mcp.map((m) => m.name).filter((n) => n !== "operator"), cfg.context ?? "") }, { signal: abort.signal })
     .catch((err: any) => store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }));
 }
 

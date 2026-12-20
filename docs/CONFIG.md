@@ -74,10 +74,9 @@ Set when you create a session. Stored as non-secret JSON on the session row.
 | **Goal** | `Find and chain vulns on the in-scope apps.` | Goes into the agent's briefing verbatim. |
 | **Scope** | one entry per line | The assets the agent may touch: hosts, `*.` wildcards, IPs, CIDRs, URLs. Its hard boundary — see below. |
 | **Context** | creds, test cards, logins, notes | Optional. Handed to the agent in its briefing so it can reach deeper (authenticated flows, payment paths). Use throwaway/test credentials. |
-| **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers. Pick one, or fill the model fields by hand. |
+| **Profile** | a saved profile | Supplies the endpoint, model, key and MCP servers. Pick one, or fill the model fields by hand (then there are no extra MCP servers). |
 | **Model endpoint** | `https://api.deepseek.com/v1` | Any OpenAI-compatible base URL. Prefilled from the profile; override if you like. |
 | **Model id** | `deepseek-chat` | The model name that endpoint serves. |
-| **MCP servers** | optional | Extra tools for this run — see below. |
 
 ### Scope
 
@@ -125,9 +124,10 @@ so a revoked key fails fast with a clear message instead of a cryptic mid-run er
 
 ## Profiles
 
-A profile is a saved **provider type + endpoint URL + API key + model** (plus optional
-MCP servers). Set one up on the Profiles page; pick it on New session and the endpoint,
-model and key come with it (the model fields stay editable, the key stays on the server).
+A profile is a saved **provider type + endpoint URL + API key + model**, plus any
+**MCP servers** — in other words, the agent engine's setup. Set one up on the Profiles
+page; pick it on New session and the endpoint, model, key and MCP servers come with it
+(the model fields stay editable, the key stays on the server).
 
 - **Type** picks a provider preset (DeepSeek, Qwen, GLM, Kimi, or OpenAI-compatible
   custom) and prefills the endpoint URL.
@@ -136,6 +136,11 @@ model and key come with it (the model fields stay editable, the key stays on the
   **✓ verified**; **Test** re-checks the stored key any time.
 - The key lives in a server-side secrets table, keyed to the profile — the profile list
   reports only `has_key`, never the value.
+- **Edit** loads a saved profile back into the form. Leave the key blank to keep the
+  stored one; a changed key, endpoint or model has to pass verification again before
+  it's saved. MCP server changes reach the profile's existing sessions the next time
+  they start. The endpoint, model and key are copied into a session when it's created,
+  so changes to those apply to new sessions.
 
 Good for the models you reach for often, e.g. one profile per provider:
 
@@ -146,8 +151,8 @@ Good for the models you reach for often, e.g. one profile per provider:
 
 ## Custom MCP servers
 
-You can give the agent more tools for a run by attaching MCP servers — on the New
-session form, or saved into a profile. Two kinds:
+MCP servers are set on a profile, not per session: every session on the profile gets
+them. Two kinds:
 
 - **local** — a command operator runs and talks to over stdio, e.g.
   `bunx some-mcp-server --flag`.
@@ -157,7 +162,10 @@ Each server is a **name** and one **value** (the command, or the URL). They're m
 into the session's generated `opencode.jsonc` alongside operator's own recorder
 server. The name `operator` is reserved for the recorder and can't be overridden. The
 agent is told in its briefing which extra servers are attached, so it knows to use
-them. Attached servers show as `⚙ name` chips in the session header.
+them. A session reads its profile's list each time it starts, so to add or drop a server,
+edit the profile and restart the session. If the profile has been deleted, the session
+keeps the list it had when it was created. The session's **Run configuration** card
+shows which servers it runs with.
 
 ---
 
@@ -169,7 +177,7 @@ directory. You don't edit it — it's built from the config above:
 - an **OpenAI-compatible provider** pointed at your endpoint, with the key injected
   server-side from the session's profile (or the environment fallback);
 - the **recorder MCP** (how the agent's hypotheses, findings, chains, endpoints and
-  screenshots get into the database), plus any **MCP servers you attached**;
+  screenshots get into the database), plus the **profile's MCP servers**;
 - **permissions**: the shell is allowed; **web search is denied** — a run is meant to
   stay inside its scope, not wander the internet.
 

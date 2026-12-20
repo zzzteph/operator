@@ -141,6 +141,29 @@ const server = Bun.serve({
       }
       const pm = p.match(/^\/api\/profiles\/([^/]+)$/);
       if (pm && req.method === "DELETE") { store.deleteProfile(pm[1]!); return json({ ok: true }); }
+      // Edit a profile. A blank key keeps the stored one. If the key, endpoint or model
+      // changes, the profile has to pass verification again before the change is saved.
+      if (pm && req.method === "PUT") {
+        const prof = store.getProfile(pm[1]!);
+        if (!prof) return bad("no such profile", 404);
+        const b = await req.json().catch(() => ({})) as any;
+        if (!b.name) return bad("profile name is required");
+        const baseUrl = String(b.baseUrl ?? "").trim(), model = String(b.model ?? "").trim();
+        const newKey = b.apiKey ? String(b.apiKey) : "";
+        const key = newKey || store.getSecret(prof.id) || "";
+        let verifiedAt = key ? prof.verified_at : null;
+        if (key && (newKey || baseUrl !== prof.base_url || model !== prof.model)) {
+          const r = await verifyProvider({ baseUrl, apiKey: key, model });
+          if (!r.ok) return bad(`verification failed — ${r.error}`, 400);
+          verifiedAt = Date.now();
+        }
+        store.updateProfile(prof.id, {
+          name: String(b.name), model, baseUrl, mcp: normalizeMcp(b.mcp), verifiedAt,
+          providerType: typeof b.providerType === "string" ? b.providerType : prof.provider_type,
+        });
+        if (newKey) store.setSecret(prof.id, newKey);
+        return json({ id: prof.id, verified: verifiedAt != null });
+      }
 
       // ---- log / export for later analysis (dotted paths, matched before the generic router) ----
       const lm = p.match(/^\/api\/sessions\/([^/]+)\/log\.jsonl$/);
@@ -181,12 +204,14 @@ const server = Bun.serve({
         const rejected = badScopeLines(b.scope ?? []);
         if (rejected.length) return bad(scopeError(rejected));
         const scope = parseScope(b.scope ?? []);
-        // A profile supplies the endpoint, model, MCP and (via the secrets table) the
-        // key; the form may still override the endpoint/model. The key is never echoed.
+        // A profile supplies the endpoint, model, MCP servers and (via the secrets table)
+        // the key; the form may still override the endpoint/model. MCP servers come from the
+        // profile only (they're read from it again at each start; this copy is the fallback
+        // if the profile is deleted). The key is never echoed.
         const prof = b.profileId ? store.getProfile(String(b.profileId)) : null;
         const baseUrl = String(b.baseUrl || prof?.base_url || "").trim();
         const model = String(b.model || prof?.model || "").trim();
-        const mcp = b.mcp != null ? normalizeMcp(b.mcp) : (prof ? normalizeMcp(JSON.parse(prof.mcp_json || "[]")) : []);
+        const mcp = prof ? normalizeMcp(JSON.parse(prof.mcp_json || "[]")) : [];
         const context = typeof b.context === "string" ? b.context.slice(0, 20000) : "";
         // config_json never stores the API key — only non-secret shape.
         const config = { model, providerID: "operator-llm", baseUrl, context, profileId: prof?.id ?? null, mcp };
@@ -205,7 +230,11 @@ const server = Bun.serve({
         const s = store.getSession(id);
         if (!s) return bad("no such session", 404);
 
-        if (!sub && req.method === "GET") return json({ session: s, counts: store.counts(id) });
+        if (!sub && req.method === "GET") {
+          // MCP servers are resolved from the profile, names and types only (no commands or env).
+          const { servers, profile } = store.sessionMcp(s);
+          return json({ session: s, counts: store.counts(id), mcp: { profile, servers: servers.map((x) => ({ name: x.name, type: x.type })) } });
+        }
 
         if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));
         if (sub === "findings" && req.method === "GET") return json(store.queryFindings(id, pageParams(u)));

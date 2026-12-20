@@ -25,7 +25,8 @@ externalised so a human can read it live.
 - The model owns all pentest strategy. We never script the attack.
 - Live visibility: hypotheses, findings, chains, screenshots, cost — all updating in real time.
 - Multiple concurrent sessions, each independently configurable and stoppable.
-- Per-session config: model, LLM gateway, MCP servers, scope, context, goal.
+- Per-session config: model, LLM gateway, scope, context, goal. MCP servers come from
+  the profile (the engine setup), not from the session.
 
 **Non-goals**
 - Not a workflow engine. No wired step graphs; the order of work emerges from the model.
@@ -126,8 +127,10 @@ Everything mechanical beyond that, the model writes for the task in front of it.
 ```
 Session
   id, title, status(configuring|running|stopped|done|error)
-  config: { model, gateway{baseUrl,key?}, mcpServers[],
+  config: { model, gateway{baseUrl,key?}, profileId, mcpServers[] (fallback copy),
             goalText, scope{entries[]}, context(vaultRef) }
+  // mcpServers are the profile's, read again at each start; the copy is used only if
+  // the profile has been deleted.
   // scope.entries: host (exact), wildcard (*.domain = its subdomains, not the domain), url
   // (its host), or CIDR. User-declared, strict, editable mid-session (the agent re-reads it
   // with operator_scope_get). No websearch (off-scope by definition).
@@ -151,7 +154,7 @@ Screenshot
 Event   (the raw engine stream, append-only, for replay + step log)
   id, sessionId, ts, type, payload, toolName?, costDelta?
 
-Profile (optional preset, chosen when starting a session)
+Profile (the engine setup, chosen when starting a session)
   id, name, model, baseUrl, mcpServers[]
 ```
 
@@ -161,8 +164,8 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
 
 ## 7. Session lifecycle
 
-1. **Configure** (UI form): model, gateway, MCP servers, scope, goal, context
-   (creds/cards/logins). A saved profile prefills the model and endpoint.
+1. **Configure** (UI form): profile (model, gateway, MCP servers), scope, goal, context
+   (creds/cards/logins). The model and endpoint can be overridden per session.
 2. **Start**: generate workspace + `opencode.jsonc`, `sessions.create`,
    `sessions.prompt` with the seed (goal + scope + "use the recorder tools").
 3. **Run**: stream events → persist → UI updates. Agent proposes/tests hypotheses,
@@ -224,9 +227,9 @@ browser dialog: details expand in place, edits and confirmations happen inline.
 - **Sessions** — totals across all runs (running now, findings by severity, confirmed
   hypotheses, spend), then one table: status, per-severity counts, confirmed/raised,
   spend, created. Filter by status, search, sort any column.
-- **New session** — four short steps: model (profile, with an optional endpoint/model
-  override), target (title, goal, scope), context, extra MCP tools.
-- **Profiles** — saved provider + endpoint + key + model, each verified against the live
+- **New session** — three short steps: model (profile, with an optional endpoint/model
+  override, and the MCP servers it brings), target (title, goal, scope), context.
+- **Profiles** — saved provider + endpoint + key + model + MCP servers, each verified against the live
   endpoint on save (shows key set / verified); re-test or delete inline.
 - **Session workspace** — header with status, model, scope size, Start/Stop; a KPI row
   (live spend and tokens, steps, findings, confirmed hypotheses, attack paths, endpoints);
