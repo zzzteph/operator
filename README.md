@@ -42,6 +42,16 @@ the suggestions as of December 2026:
 | Qwen (China / Intl) | `https://dashscope.aliyuncs.com/compatible-mode/v1` / `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen-plus`, `qwen-max`, `qwen-flash`, `qwen3.8-max`, `qwen3.7-plus`, `qwen3.8-flash` |
 | GLM (China / Intl) | `https://open.bigmodel.cn/api/paas/v4` / `https://api.z.ai/api/paas/v4` | `glm-5.4`, `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.2` |
 | Kimi (China / Global) | `https://api.moonshot.cn/v1` / `https://api.moonshot.ai/v1` | `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3` |
+| Amazon Bedrock (Claude) | `https://bedrock-runtime.{region}.amazonaws.com/openai/v1` | `global.anthropic.claude-opus-5-5`, `global.anthropic.claude-sonnet-5-5`, `global.anthropic.claude-haiku-5-5`, `global.anthropic.claude-sonnet-4-6`, `global.anthropic.claude-haiku-4-5` |
+| LiteLLM proxy | `http://localhost:4000/v1` | whatever `model_name` aliases your proxy config defines |
+
+Bedrock uses its OpenAI-compatible endpoint: change the region in the URL, and give it a Bedrock
+API key (a bearer token, not your AWS secret). The model is an inference-profile ID — `global.*`
+is the cheapest and matches the listed price, while `us.*` / `eu.*` / `apac.*` are regional and
+cost about 10% more. **List models** may return nothing there (Bedrock serves chat completions
+only), so pick from the suggestions. LiteLLM points at your own proxy; the model is a
+`model_name` alias from its config, and the key is your master or virtual key (from Docker, reach
+a proxy on the host at `http://host.docker.internal:4000/v1`).
 
 Providers rename and retire models every few months (DeepSeek switched `deepseek-chat` off in
 July 2026; the `glm-4` and `moonshot-v1-8k` that older versions of operator suggested are no
@@ -54,8 +64,8 @@ environment.)
 
 The provider APIs report tokens, not dollars, so operator needs each model's price per million
 tokens to show what a run costs. It knows the list prices of every model the presets suggest
-(DeepSeek, Qwen, GLM and Kimi, on both the international and China endpoints), so for those
-there's nothing to set up. A price typed on the profile overrides the list price, which is how
+(DeepSeek, Qwen, GLM and Kimi, on both the international and China endpoints, and the Claude
+models on Bedrock), so for those there's nothing to set up. A price typed on the profile overrides the list price, which is how
 you'd handle a discount, or a model operator doesn't know. Without either, the meter shows
 tokens only.
 

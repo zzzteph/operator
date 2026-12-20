@@ -164,9 +164,12 @@ page and pick it on New session. The session stores only which profile it's on, 
 reads the endpoint, model, key and MCP servers from it every time it starts.
 
 - **Provider** picks a preset (DeepSeek; Qwen, GLM and Kimi each in a China and an
-  international flavour; or OpenAI-compatible custom). It fills in the endpoint URL and
-  a default model, and shows the provider's current models as suggestions, each with a
-  short note. The suggestions are as of December 2026 (see the README table).
+  international flavour; Amazon Bedrock for the Claude models; a LiteLLM proxy; or
+  OpenAI-compatible custom). It fills in the endpoint URL and a default model, and shows
+  the provider's current models as suggestions, each with a short note. The suggestions
+  are as of December 2026 (see the README table). Bedrock and LiteLLM carry a hint on the
+  form instead of a built-in model list (LiteLLM's models are your own aliases; Bedrock's
+  are inference-profile IDs it suggests — `global.*` is cheapest, `us./eu./apac.*` ~10% more).
 - **List models** asks the endpoint (`GET /models`, sent from the server with the key
   you typed or the stored one) which models this key can use today. They fill the Model
   field's dropdown, and any suggestion the endpoint doesn't offer is crossed out. Use
@@ -184,7 +187,9 @@ reads the endpoint, model, key and MCP servers from it every time it starts.
   - DeepSeek at its peak rate (off-peak hours cost half, so real spend can be lower);
   - Qwen at the first input tier (up to 256K tokens);
   - the China endpoints (DashScope, BigModel, Moonshot China) bill in yuan, converted at
-    6.7 ¥ per $, so their dollar figures are close rather than exact.
+    6.7 ¥ per $, so their dollar figures are close rather than exact;
+  - Bedrock at its global cross-region rate (geographic `us./eu./apac.*` profiles cost
+    about 10% more), reached under any `bedrock-runtime.{region}.amazonaws.com` host.
 
   Type a price to override it: a negotiated rate, a model operator doesn't know, or a
   provider that changed its prices. Without either, the session shows tokens with "no price

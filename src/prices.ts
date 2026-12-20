@@ -77,14 +77,44 @@ export const LIST_PRICES: Record<string, { label: string; note?: string; models:
     "kimi-k3.1-pro-highspeed": cny(26, 136, 1.3),
     "kimi-k3": cny(20, 100, 2),
   } },
+  // Amazon Bedrock, OpenAI-compatible endpoint. Reached under any region host
+  // (bedrock-runtime.<region>.amazonaws.com, bedrock-mantle.<region>.api.aws), so the host is
+  // normalised to "bedrock" below, and the model to its core (geo/provider prefix and version
+  // suffix stripped), so us./eu./global./…-v1:0 forms all resolve. These are the Global
+  // cross-region rates (they match Anthropic's own list); geographic profiles (us./eu./apac.)
+  // run about 10% more. Cache read is ~10% of input.
+  bedrock: { label: "Bedrock (Claude)", note: "Global rate; geographic profiles ~10% more", models: {
+    "claude-opus-5-5": usd(4, 20, 0.4),
+    "claude-sonnet-5-5": usd(2, 10, 0.2),
+    "claude-haiku-5-5": usd(0.10, 0.50, 0.01),
+    "claude-sonnet-4-6": usd(3, 15, 0.3),
+    "claude-haiku-4-5": usd(1, 5, 0.10),
+  } },
 };
 
 function hostOf(baseUrl: string): string {
   try { return new URL(baseUrl).hostname.toLowerCase(); } catch { return ""; }
 }
 
+/** Collapse a provider's many hosts to one price-table key. Bedrock's host carries the region. */
+export function priceHostKey(host: string): string {
+  if (/^bedrock-(runtime|mantle)\./.test(host) && /\.amazonaws\.com$|\.api\.aws$/.test(host)) return "bedrock";
+  return host;
+}
+
+/** Bedrock model → its core name (strip geo/provider prefix and version suffix) for price lookup. */
+export function bedrockModelKey(model: string): string {
+  return model.trim().toLowerCase()
+    .replace(/^(us|eu|apac|us-gov|global)\./, "")  // cross-region / geographic prefix
+    .replace(/^anthropic\./, "")                    // provider prefix
+    .replace(/:\d+$/, "").replace(/-v\d+$/, "").replace(/-\d{8}$/, ""); // -20250929-v1:0
+}
+
 /** The list price for a model on an endpoint, or null when we don't know it. */
 export function listPrice(baseUrl: string, model: string): Price | null {
-  const table = LIST_PRICES[hostOf(baseUrl)];
-  return table?.models[model.trim().toLowerCase()] ?? null;
+  const key = priceHostKey(hostOf(baseUrl));
+  const table = LIST_PRICES[key];
+  if (!table) return null;
+  const m = key === "bedrock" ? bedrockModelKey(model) : model.trim().toLowerCase();
+  return table.models[m] ?? null;
 }

@@ -461,6 +461,13 @@ const KIMI_MODELS = [
 ];
 const PROVIDERS = [
   { id: "custom",    label: "OpenAI-compatible (custom)",      base: "", models: [] },
+  { id: "litellm",   label: "LiteLLM proxy",                   base: "http://localhost:4000/v1", models: [],
+    hint: "Point this at your LiteLLM proxy (litellm --config …, default port 4000). The model is a model_name alias from your LiteLLM config, not the upstream id — List models reads them from /v1/models. The key is your master or virtual key. From Docker, use http://host.docker.internal:4000/v1 for a proxy on the host. Pick a model that supports tool calling." },
+  { id: "bedrock",   label: "Amazon Bedrock (Claude)",         base: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+    hint: "Bedrock's OpenAI-compatible endpoint. Change us-east-1 in the URL to your region. The key is a Bedrock API key (not your AWS secret), sent as a bearer token. Models are inference-profile IDs: global.* are cheapest and match the listed price, us./eu./apac.* are regional and about 10% more. List models may not work (Bedrock serves chat completions only), so pick from the suggestions.",
+    models: [["global.anthropic.claude-opus-5-5", "Opus 5.5 · most capable"], ["global.anthropic.claude-sonnet-5-5", "Sonnet 5.5 · balanced"],
+             ["global.anthropic.claude-haiku-5-5", "Haiku 5.5 · fast, cheap"], ["global.anthropic.claude-sonnet-4-6", "Sonnet 4.6 · previous"],
+             ["global.anthropic.claude-haiku-4-5", "Haiku 4.5 · previous"]] },
   { id: "deepseek",  label: "DeepSeek",                        base: "https://api.deepseek.com/v1",
     models: [["deepseek-flash", "V4.1 Flash · fast, cheap"],
              ["deepseek-v4-pro", "V4 Pro · stronger reasoning, 1M context, ~3–4× the price"]] },
@@ -480,9 +487,18 @@ const priceLabel = (pj) => {
 let listPrices = null;
 const loadListPrices = () => (listPrices ??= api("/api/prices").catch(() => ({ hosts: {} })));
 const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return ""; } };
+// Mirror of src/prices.ts: Bedrock is reached under many region hosts, and its model carries a
+// geo/provider prefix and version suffix, so both are normalised before the price lookup.
+const priceHostKey = (h) => (/^bedrock-(runtime|mantle)\./.test(h) && (/\.amazonaws\.com$/.test(h) || /\.api\.aws$/.test(h))) ? "bedrock" : h;
+const bedrockModelKey = (m) => String(m || "").trim().toLowerCase()
+  .replace(/^(us|eu|apac|us-gov|global)\./, "").replace(/^anthropic\./, "")
+  .replace(/:\d+$/, "").replace(/-v\d+$/, "").replace(/-\d{8}$/, "");
 const listPriceFor = (lp, base, model) => {
-  const t = lp?.hosts?.[hostOf(base)];
-  const pr = t?.models?.[String(model || "").trim().toLowerCase()];
+  const key = priceHostKey(hostOf(base));
+  const t = lp?.hosts?.[key];
+  if (!t) return null;
+  const m = key === "bedrock" ? bedrockModelKey(model) : String(model || "").trim().toLowerCase();
+  const pr = t.models?.[m];
   return pr ? { ...pr, label: t.label, note: t.note } : null;
 };
 const priceText = (pr) => `$${pr.input} in · $${pr.output} out${pr.cacheRead != null ? ` · $${pr.cacheRead} cached` : ""}`;
@@ -553,9 +569,13 @@ async function profilesView() {
       setPrice(null);
     }));
     $("p-models").innerHTML = (live ?? preset.map(([id]) => id)).map((id) => `<option value="${esc(id)}"></option>`).join("");
-    $("p-models-note").textContent = live
+    let note = live
       ? `${plural(live.length, "model")} on this endpoint for this key. Type in the field to search them${preset.some(([id]) => !live.includes(id)) ? "; crossed-out suggestions aren't among them" : ""}.`
-      : preset.length ? `Suggestions as of ${MODELS_AS_OF}. Models get renamed and retired often; List models shows what your key can use today.` : "Type the model name your endpoint serves, or use List models.";
+      : preset.length ? `Start typing to pick from ${preset.length} known models below, or enter your own. Suggestions as of ${MODELS_AS_OF}; List models shows what your key can use today.`
+      : "Type the model name your endpoint serves, or use List models.";
+    // A provider-specific hint (LiteLLM, Bedrock…) replaces the generic line, or leads the suggestions.
+    if (!live && pv?.hint) note = pv.hint + (preset.length ? " Start typing to pick from the suggestions below." : "");
+    $("p-models-note").textContent = note;
   };
   // The list price for what the form says now: shown as the fields' placeholders, and
   // used whenever the fields are left empty.
