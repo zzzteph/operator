@@ -167,9 +167,10 @@ reads the endpoint, model, key and MCP servers from it every time it starts.
   international flavour; Amazon Bedrock for the Claude models; a LiteLLM proxy; or
   OpenAI-compatible custom). It fills in the endpoint URL and a default model, and shows
   the provider's current models as suggestions, each with a short note. The suggestions
-  are as of December 2026 (see the README table). Bedrock and LiteLLM carry a hint on the
-  form instead of a built-in model list (LiteLLM's models are your own aliases; Bedrock's
-  are inference-profile IDs it suggests — `global.*` is cheapest, `us./eu./apac.*` ~10% more).
+  are as of December 2026 (see the README table). Bedrock suggests the Claude
+  inference-profile IDs (`global.*` is cheapest; `us./eu./apac.*` are regional, ~10% more);
+  LiteLLM has no built-in list, since its models are your own `model_name` aliases — type
+  them or use List models.
 - **List models** asks the endpoint (`GET /models`, sent from the server with the key
   you typed or the stored one) which models this key can use today. They fill the Model
   field's dropdown, and any suggestion the endpoint doesn't offer is crossed out. Use

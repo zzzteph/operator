@@ -445,7 +445,6 @@ function mcpEditor(mountId) {
 // Provider presets. The model lists are as of December 2026, and providers rename
 // and retire models every few months: "List models" on the profile form asks the
 // endpoint itself, which is always current. First model is the preset's default.
-const MODELS_AS_OF = "December 2026";
 const QWEN_MODELS = [
   ["qwen-plus", "always the latest Plus · balanced"], ["qwen-max", "always the latest Max · strongest"],
   ["qwen-flash", "always the latest Flash · cheapest"], ["qwen3.8-max", "Qwen3.8 Max"], ["qwen3.7-plus", "Qwen3.7 Plus"],
@@ -461,10 +460,8 @@ const KIMI_MODELS = [
 ];
 const PROVIDERS = [
   { id: "custom",    label: "OpenAI-compatible (custom)",      base: "", models: [] },
-  { id: "litellm",   label: "LiteLLM proxy",                   base: "http://localhost:4000/v1", models: [],
-    hint: "Point this at your LiteLLM proxy (litellm --config …, default port 4000). The model is a model_name alias from your LiteLLM config, not the upstream id — List models reads them from /v1/models. The key is your master or virtual key. From Docker, use http://host.docker.internal:4000/v1 for a proxy on the host. Pick a model that supports tool calling." },
+  { id: "litellm",   label: "LiteLLM proxy",                   base: "http://localhost:4000/v1", models: [] },
   { id: "bedrock",   label: "Amazon Bedrock (Claude)",         base: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
-    hint: "Bedrock's OpenAI-compatible endpoint. Change us-east-1 in the URL to your region. The key is a Bedrock API key (not your AWS secret), sent as a bearer token. Models are inference-profile IDs: global.* are cheapest and match the listed price, us./eu./apac.* are regional and about 10% more. List models may not work (Bedrock serves chat completions only), so pick from the suggestions.",
     models: [["global.anthropic.claude-opus-5-5", "Opus 5.5 · most capable"], ["global.anthropic.claude-sonnet-5-5", "Sonnet 5.5 · balanced"],
              ["global.anthropic.claude-haiku-5-5", "Haiku 5.5 · fast, cheap"], ["global.anthropic.claude-sonnet-4-6", "Sonnet 4.6 · previous"],
              ["global.anthropic.claude-haiku-4-5", "Haiku 4.5 · previous"]] },
@@ -501,7 +498,6 @@ const listPriceFor = (lp, base, model) => {
   const pr = t.models?.[m];
   return pr ? { ...pr, label: t.label, note: t.note } : null;
 };
-const priceText = (pr) => `$${pr.input} in · $${pr.output} out${pr.cacheRead != null ? ` · $${pr.cacheRead} cached` : ""}`;
 const providerLabel = (id) => PROVIDERS.find((p) => p.id === id)?.label || id || "custom";
 
 async function profilesView() {
@@ -532,15 +528,13 @@ async function profilesView() {
             <button type="button" class="btn btn-ghost btn-sm" id="p-list">List models</button></div>
           <input class="input mono" id="p-model" list="p-models" placeholder="deepseek-flash" autocomplete="off">
           <datalist id="p-models"></datalist>
-          <div class="chips mt-2" id="p-chips"></div>
-          <p class="help" id="p-models-note"></p></div>
+          <div class="chips mt-2" id="p-chips"></div></div>
         <div class="field"><span class="label">Price <span class="opt">— USD per 1M tokens, only to override the list price</span></span>
           <div class="price-row">
             <label><span class="help">Input</span><input class="input mono" id="p-pin" inputmode="decimal" aria-label="Input price per 1M tokens"></label>
             <label><span class="help">Output</span><input class="input mono" id="p-pout" inputmode="decimal" aria-label="Output price per 1M tokens"></label>
             <label><span class="help">Cached input</span><input class="input mono" id="p-pcache" inputmode="decimal" aria-label="Cached input price per 1M tokens"></label>
-          </div>
-          <p class="help" id="p-price-note"></p></div>
+          </div></div>
         <div class="field"><span class="label">MCP servers <span class="opt">— optional</span></span>
           <div id="p-mcp"></div>
           <p class="help mt-2">Extra tools for every session on this profile. <b>local</b> runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); <b>remote</b> is a URL. The recorder is always attached.</p></div>
@@ -569,28 +563,15 @@ async function profilesView() {
       setPrice(null);
     }));
     $("p-models").innerHTML = (live ?? preset.map(([id]) => id)).map((id) => `<option value="${esc(id)}"></option>`).join("");
-    let note = live
-      ? `${plural(live.length, "model")} on this endpoint for this key. Type in the field to search them${preset.some(([id]) => !live.includes(id)) ? "; crossed-out suggestions aren't among them" : ""}.`
-      : preset.length ? `Start typing to pick from ${preset.length} known models below, or enter your own. Suggestions as of ${MODELS_AS_OF}; List models shows what your key can use today.`
-      : "Type the model name your endpoint serves, or use List models.";
-    // A provider-specific hint (LiteLLM, Bedrock…) replaces the generic line, or leads the suggestions.
-    if (!live && pv?.hint) note = pv.hint + (preset.length ? " Start typing to pick from the suggestions below." : "");
-    $("p-models-note").textContent = note;
   };
-  // The list price for what the form says now: shown as the fields' placeholders, and
-  // used whenever the fields are left empty.
+  // The list price for what the form says now, shown silently as the fields' placeholders;
+  // leaving a field empty uses it, so the spend meter shows dollars without any setup.
   const paintPrice = async () => {
     const lp = await loadListPrices();
     const pr = listPriceFor(lp, val("p-base"), val("p-model"));
     $("p-pin").placeholder = pr ? String(pr.input) : "";
     $("p-pout").placeholder = pr ? String(pr.output) : "";
     $("p-pcache").placeholder = pr?.cacheRead != null ? String(pr.cacheRead) : "";
-    const typed = ["p-pin", "p-pout", "p-pcache"].some((id) => val(id) !== "");
-    $("p-price-note").innerHTML = pr
-      ? `${typed ? "Your numbers override, and empty fields keep," : "Leave these empty to use"} the list price for <span class="mono">${esc(val("p-model"))}</span> on ${esc(pr.label)}: ${esc(priceText(pr))}${pr.note ? ` <span class="muted">(${esc(pr.note)})</span>` : ""}. Prices as of ${esc(lp.asOf || "")}; providers change them, so type your own if yours differ.`
-      : val("p-model")
-        ? `operator has no list price for <span class="mono">${esc(val("p-model"))}</span> on this endpoint. Enter one to see dollars on the spend meter; without it you see tokens only.`
-        : "Pick a model to see its list price.";
   };
   const setPrice = (pr) => {
     $("p-pin").value = pr?.input ?? ""; $("p-pout").value = pr?.output ?? ""; $("p-pcache").value = pr?.cacheRead ?? "";
