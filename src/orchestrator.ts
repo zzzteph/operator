@@ -75,9 +75,35 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     `still empty: scanners often write only when they find something. Keep request rates and concurrency moderate:`,
     `flooding the network or the local DNS resolver breaks your own connection to the model.`,
     ``,
+    `You can run several subagents in parallel to cover the scope faster (the subagent tool). Give each one its own`,
+    `slice — a group of hosts, or one lead — and the context it needs; they report back on their own, so keep working`,
+    `or call the wait tool. operator caps them at ${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
+    `Every subagent stays in this same scope and records through the operator_* tools.`,
+    ``,
     `Think about how to be efficient: don't run everything blindly, reuse what you already found, drop dead leads.`,
     `Finish only when the goal is covered across the whole scope: then reply with DONE on the first line, followed`,
     `by your final summary. Stay strictly in scope. Begin.`,
+  ].join("\n");
+}
+
+// A freshly spawned subagent starts with only what its caller wrote in its prompt — it never
+// sees the main briefing. operator hands it the scope and the recording rules itself, so a
+// worker in the swarm stays in bounds and records like the main agent.
+function childBrief(scope: ScopeEntry[]): string {
+  const lines = scope.map((e) => `  - ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
+  return [
+    `operator: you are a worker in an authorized, unattended penetration test. Nobody answers`,
+    `questions — decide for yourself within the scope and carry on.`,
+    ``,
+    `STRICT SCOPE — touch nothing outside this list:`,
+    lines || "  (nothing in scope)",
+    SCOPE_RULES,
+    `A host you discover is not in scope unless this list covers it; call operator_scope_get if unsure.`,
+    ``,
+    `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
+    `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
+    `operator_hypothesis_create/update, operator_asset_record, operator_note_write. Work only on the slice your`,
+    `caller gave you; when you are done, reply with a short summary of what you found.`,
   ].join("\n");
 }
 
@@ -108,7 +134,9 @@ export async function start(id: string): Promise<void> {
   const workspace = store.workspaceDir(id);
   mkdirSync(workspace, { recursive: true });
 
-  // Per-session opencode config: OpenAI-compatible provider + the recorder MCP, websearch off (strict scope).
+  // Per-session opencode config: OpenAI-compatible provider + the recorder MCP. The run is an
+  // authorized, unattended pentest and the agent has a full shell regardless, so every tool is
+  // allowed outright — nothing to stall the run with an approval prompt. Two gated exceptions below.
   const providerID = cfg.providerID || "operator-llm";
   // The profile's MCP servers, plus the recorder (which always wins the "operator"
   // name so a custom server can't shadow it).
@@ -138,11 +166,15 @@ export async function start(id: string): Promise<void> {
       },
     },
     mcp: { servers },
+    // subagent_depth stays at the engine default; the real limit on a swarm is the live cap
+    // operator keeps on how many subagents run at once (MAX_SUBAGENTS).
     permissions: [
-      { action: "shell", resource: "*", effect: "allow" },
-      { action: "websearch", resource: "*", effect: "deny" },
-      // A question waits for an answer from someone at the keyboard; nobody is during a run.
+      { action: "*", resource: "*", effect: "allow" },
+      // A question would wait for a person; nobody is here, so deny it (the tool fails fast
+      // instead of hanging the run).
       { action: "question", resource: "*", effect: "deny" },
+      // Spawning a subagent is gated so operator can cap how many run at once (see MAX_SUBAGENTS).
+      { action: "subagent", resource: "*", effect: "ask" },
     ],
   }, null, 2));
 
@@ -164,6 +196,8 @@ export async function start(id: string): Promise<void> {
     cancelForm: (sessionID, formID, message) => host.sessions.form.cancel({ sessionID, formID, message }).catch(quiet),
     steer: (sessionID, text) => host.sessions.prompt({ sessionID, text, delivery: "steer" }).catch(quiet),
     resume: (sessionID, text) => host.sessions.prompt({ sessionID, text, delivery: "queue" }, { signal: abort.signal }).catch(quiet),
+    allow: (sessionID, requestID, message) => host.permission.reply({ sessionID, requestID, decision: "once", message }).catch(quiet),
+    briefChild: (child) => host.sessions.prompt({ sessionID: child, text: childBrief(scope), delivery: "steer" }).catch(quiet),
   });
   // Nothing from the engine for a long while: say so in the feed (once per silence). The
   // engine gives up on a silent model stream by itself (15 min) and retries 4 times;
@@ -213,6 +247,10 @@ export interface GuardActions {
   steer(sessionID: string, text: string): unknown;
   /** Send the agent a message that starts a new turn once it has finished the current one. */
   resume?(sessionID: string, text: string): unknown;
+  /** Approve a permission request — used to let a subagent spawn while under the cap. */
+  allow?(sessionID: string, requestID: string, message: string): unknown;
+  /** Brief a freshly spawned subagent with the scope and recording rules it didn't otherwise get. */
+  briefChild?(childSessionID: string): unknown;
 }
 const NOBODY = "Nobody is watching this run to answer. Decide for yourself within the scope, note the assumption with operator_note_write, and carry on.";
 export const CONTINUE = "operator: this run is unattended. Nobody reads your messages until it ends, and nobody will reply or pick " +
@@ -225,6 +263,7 @@ export const REPEAT_AT = 3;      // the same call this many times (within the la
 export const REPEAT_WINDOW = 30;
 export const DRIFT_AT = 40;      // this many tool calls without recording anything → nudge
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
+export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
 // The agent's own word that it has finished (the briefing asks for DONE on the first line).
 const SAYS_DONE = /^[\s>*_#`]*DONE\b/m;
@@ -236,13 +275,16 @@ function callKey(tool: string, input: unknown): string {
   return tool + " " + JSON.stringify(norm(input ?? {}));
 }
 
-export function eventHandler(id: string, rootSession: string, onEnd: () => void, act?: GuardActions, opts: { wakeGraceMs?: number } = {}) {
+export function eventHandler(id: string, rootSession: string, onEnd: () => void, act?: GuardActions, opts: { wakeGraceMs?: number; maxSubagents?: number } = {}) {
   const mine = new Set<string>([rootSession]);
   const usage = new Map<string, { cost: number; tin: number; tout: number }>();
   const toolNames = new Map<string, string>(); // tool call id → tool name (named in tool.input.started)
   const said = new Map<string, string>(); // session → what the agent wrote since its last tool call
   const recent: string[] = [];             // keys of the last REPEAT_WINDOW calls
-  const jobs = new Map<string, string>();  // background jobs still running → what they are
+  const jobs = new Map<string, { kind: string; label: string }>(); // background jobs still running
+  const maxSubagents = opts.maxSubagents ?? MAX_SUBAGENTS;
+  const jobLabels = () => [...jobs.values()].map((j) => j.label);
+  const countKind = (k: string) => { let c = 0; for (const j of jobs.values()) if (j.kind === k) c++; return c; };
   let sinceRecord = 0, lastAt = Date.now(), quietAt = 0;
   let recordMark = store.lastRecordId(id); // newest thing the recorder wrote, as of the last drift check
   let worked = 0;      // tool calls since the agent last ended its turn and was asked to carry on
@@ -261,7 +303,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   const turnEnded = (last: string | undefined) => {
     if (jobs.size) {
       waiting = true;
-      store.logEvent(id, "run.waiting", { jobs: [...jobs.values()].slice(0, 5), count: jobs.size });
+      store.logEvent(id, "run.waiting", { jobs: jobLabels().slice(0, 5), count: jobs.size });
       return;
     }
     waiting = false;
@@ -277,7 +319,11 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
     const e = ev as any;
     const type: string = e?.type ?? "event";
     const d = e?.data ?? {};
-    if ((type === "session.created" || type === "session.forked") && d.parentID && mine.has(d.parentID) && d.sessionID) mine.add(d.sessionID);
+    if ((type === "session.created" || type === "session.forked") && d.parentID && mine.has(d.parentID) && d.sessionID && !mine.has(d.sessionID)) {
+      mine.add(d.sessionID);
+      store.logEvent(id, "subagent.spawned", { session: d.sessionID, title: d.title });
+      act?.briefChild?.(String(d.sessionID));
+    }
     const sid: string | undefined = d.sessionID ?? d.form?.sessionID ?? d.info?.sessionID;
     if (sid && !mine.has(sid)) return;
     lastAt = Date.now();
@@ -346,6 +392,20 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       // question the agent puts. Nobody is there during a run, so answer at once rather
       // than let the run hang.
       case "permission.asked": {
+        // Spawning a subagent is the one thing we gate: allow it while under the cap, refuse it over.
+        if (String(d.action) === "subagent") {
+          const running = countKind("subagent");
+          if (running < maxSubagents) {
+            store.logEvent(id, "guard.subagent", { allowed: true, running: running + 1, cap: maxSubagents, agent: d.resources?.[0] });
+            act?.allow?.(String(sid ?? rootSession), String(d.id), `operator: approved — ${running + 1} of ${maxSubagents} subagents now running.`);
+          } else {
+            store.logEvent(id, "guard.subagent", { allowed: false, running, cap: maxSubagents });
+            act?.reject(String(sid ?? rootSession), String(d.id),
+              `operator: you already have ${maxSubagents} subagents running, which is the limit. Wait for one to finish ` +
+              `(call the wait tool) before spawning another, or do this part yourself.`);
+          }
+          break;
+        }
         const what = `${d.action ?? "an action"}${Array.isArray(d.resources) && d.resources.length ? ` on ${d.resources.slice(0, 3).join(", ")}` : ""}`;
         store.logEvent(id, "guard.permission", { action: d.action, resources: d.resources, message: d.message });
         act?.reject(String(sid ?? rootSession), String(d.id), `Not approved: ${what} needs approval and ${NOBODY.charAt(0).toLowerCase()}${NOBODY.slice(1)}`);
@@ -375,7 +435,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       case "experimental.job.updated": {
         const j = d.info ?? {};
         if (!j.id || j.persistent) break; // a persistent shell is a service the agent keeps, not work to wait for
-        if (j.status === "running") { jobs.set(String(j.id), String(j.command ?? j.description ?? j.title ?? j.kind ?? "job").slice(0, 200)); break; }
+        if (j.status === "running") { jobs.set(String(j.id), { kind: String(j.kind ?? "job"), label: String(j.command ?? j.description ?? j.title ?? j.kind ?? "job").slice(0, 200) }); break; }
         if (!jobs.delete(String(j.id)) || jobs.size || !waiting) break;
         // The last one is done. The engine wakes the agent with its result by itself; if it
         // hasn't within a minute (a cancelled job sends nothing), ask the agent to carry on.
@@ -417,7 +477,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
     quietNoted: () => quietAt,
     noteQuiet: () => { quietAt = lastAt; },
     /** What the agent is waiting on, when it has ended its turn until background jobs finish. */
-    waitingOn: () => (waiting ? [...jobs.values()] : []),
+    waitingOn: () => (waiting ? jobLabels() : []),
     dispose: () => { ended = true; clearTimeout(wakeTimer); },
   });
 }

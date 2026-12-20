@@ -134,7 +134,8 @@ Session
   // (or, with no profile, the whole setup; the key then comes from the environment).
   // scope.entries: host (exact), wildcard (*.domain = its subdomains, not the domain), url
   // (its host), or CIDR. User-declared, strict, editable mid-session (the agent re-reads it
-  // with operator_scope_get). No websearch (off-scope by definition).
+  // with operator_scope_get).  Permissions allow every tool (authorized, unattended run);
+  // only question is denied and subagent is gated to a live cap (MAX_SUBAGENTS).
   cost: { usd, tokensIn, tokensOut, steps }, createdAt, startedAt, endedAt
 
 Hypothesis
@@ -184,9 +185,17 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   line covers it. Scope + context + goal go into the agent's briefing and it treats the
   scope as the fence it keeps itself inside. **You can edit scope mid-session:** the
   briefing tells the agent to call `operator_scope_get` before each new host, so it
-  picks the edit up there. Strictly on scope also means **no
-  websearch** — the agent doesn't reach a search engine outside your scope; it
-  researches from what's inside the fence.
+  picks the edit up there. Scope is held by the agent's instructions, not by a network
+  block (see below).
+
+- **Permissions — allow everything.** A run is authorized and unattended, and the agent
+  has a full shell either way, so operator sets opencode's permissions to allow every tool
+  rather than prompt (nobody is there to answer). Two exceptions: `question` is denied, so
+  the ask tool fails fast instead of hanging the run; `subagent` is left on *ask* so
+  operator can gate it. **Subagents are capped** at `MAX_SUBAGENTS` (4) running at once:
+  operator approves a spawn while under the cap, refuses it over, and briefs each new worker
+  with the scope and recording rules, since a child never sees the main briefing. A running
+  worker counts as background work that keeps the run open.
 - **Network backstop — not built.** Today scope is held by the agent's instructions
   alone, and the scope list is the operator's responsibility. If it is ever added: an LLM occasionally wanders (a crawled
   third-party link, a CDN, a redirect to another domain), and this tool holds real
@@ -283,6 +292,7 @@ only as a loose word for the screen, not a column layout.
 - Store: SQLite now; Postgres later for multi-user?
 - Vault: encrypt at rest, or rely on container isolation for the first cut?
 
-Resolved: **websearch off** (strictly on-scope); scope is user-declared and strict
+Resolved: **permissions allow everything** (authorized, unattended; the agent has a
+shell regardless), except `question` (denied) and `subagent` (gated to a cap of 4); scope is user-declared and strict
 (a plain domain is that host, `*.domain` its subdomains) and editable mid-session; hypotheses are one sorted list, not
 a kanban board; spend is shown live with no preset caps; the name is **operator**.

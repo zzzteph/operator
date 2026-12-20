@@ -1147,6 +1147,10 @@ function describe(e) {
   if (t === "run.waiting") return ["wait", `<b>Waiting for ${plural(p.count || p.jobs?.length || 1, "background job")}</b> — the agent ended its turn and picks up again by itself when ${(p.count || 1) === 1 ? "it finishes" : "they finish"}${p.jobs?.length ? ` <span class="cmd"><span class="mono">${esc(short(p.jobs[0], 200))}</span></span>` : ""}`];
   if (t === "run.resumed") return ["wait", p.nudged ? "Background work finished — told the agent to carry on" : "Background work finished — the agent picked up again"];
   if (t === "run.continue") return ["warn", `<b>The agent stopped to report</b> — nobody answers during a run, so it was told to carry on, or to reply DONE if the scope is covered`];
+  if (t === "subagent.spawned") return ["sub", `<b>Subagent started</b>${p.title ? ` · ${esc(short(p.title, 120))}` : ""}`];
+  if (t === "guard.subagent") return p.allowed
+    ? ["sub", `Subagent approved <span class="muted">· ${num(p.running)} of ${num(p.cap)} running</span>`]
+    : ["warn", `<b>Subagent limit reached (${num(p.cap)})</b> — told the agent to wait for one to finish before starting another`];
   if (t === "guard.error") return ["err", `Couldn't reach the agent: ${esc(short(p.error || "", 200))}`];
   if (t === "model.retry") return ["warn", `Model call failed, retrying${p.attempt ? ` (attempt ${num(p.attempt)})` : ""}${p.error ? `: ${esc(short(p.error, 160))}` : ""}`];
   return ["", `<span class="mono">${esc(t)}</span> <span class="mono">${esc(short(p, 100))}</span>`];
@@ -1170,6 +1174,7 @@ function toolLabel(tool, input) {
   if (t === "grep" || t === "glob") return "Search files";
   if (t === "webfetch") return "Fetch a page";
   if (t === "wait") return "Wait for a background job";
+  if (t === "subagent") return "Spawn a subagent";
   if (t === "execute") return /\btools\.operator\./.test(String(input?.code || "")) ? "Record work" : "Run a script";
   const cmd = typeof input?.command === "string" ? input.command : typeof input?.cmd === "string" ? input.cmd : "";
   if (!cmd) return tool || "Tool call";
@@ -1184,7 +1189,7 @@ function toolLabel(tool, input) {
 
 function toolArgs(input) {
   if (typeof input !== "object" || !input) return String(input ?? "");
-  const pick = input.command ?? input.cmd ?? input.url ?? input.filePath ?? input.path ?? input.pattern ?? input.query
+  const pick = input.command ?? input.cmd ?? input.url ?? input.filePath ?? input.path ?? input.pattern ?? input.query ?? input.description
     ?? (typeof input.code === "string" ? input.code.replace(/\s+/g, " ").trim() : undefined);
   const s = typeof pick === "string" ? pick
     : Object.entries(input).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(" ");

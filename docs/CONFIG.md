@@ -235,8 +235,11 @@ directory. You don't edit it — it's built from the config above:
   server-side from the session's profile (or the environment fallback);
 - the **recorder MCP** (how the agent's hypotheses, findings, chains, endpoints and
   screenshots get into the database), plus the **profile's MCP servers**;
-- **permissions**: the shell is allowed; **web search is denied** — a run is meant to
-  stay inside its scope, not wander the internet.
+- **permissions**: everything is allowed — a run is authorized and unattended, and the
+  agent has a full shell anyway, so there are no approval prompts to stall it. The two
+  exceptions: `question` is denied (nobody is there to answer, so the tool fails fast
+  instead of hanging), and `subagent` is gated so operator can cap the swarm at four
+  running at once. Scope is kept by the agent's instructions, not a network block.
 
 ---
 

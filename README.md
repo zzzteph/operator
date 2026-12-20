@@ -137,9 +137,10 @@ before if you want to keep the results.
 
 Nobody sits at a run to answer it, so operator makes sure it never waits for someone:
 
-- The agent can't open questions. If the engine asks for approval anyway (reading a `.env`, say),
-  operator says no at once and tells the agent to decide for itself and carry on. Both show up in
-  the feed.
+- A run is unattended, so operator lets the agent use every tool outright — there are no approval
+  prompts to stall on (it has a full shell regardless). Two things stay gated: it can't open
+  questions, since no one would answer, and spawning subagents is capped (below). A refused
+  question shows in the feed.
 - Shell commands don't block it: the engine waits two minutes by default (ten at most), then moves
   the command to the background and tells the agent when it's done.
 - A model call that goes silent is dropped by the engine after 15 minutes and retried, up to four
@@ -155,6 +156,12 @@ The feed shows each of these.
 Long scans don't get cut off either. When the agent ends its turn while a scan is still running in
 the background, the run stays open and the page says what it's waiting for; the agent picks up
 again by itself when the scan finishes. Stop ends it on the spot and cancels the scan.
+
+The agent can fan work out to **subagents** — up to four running at once — to cover a big scope
+faster. operator approves each spawn while under that limit and turns the rest down, telling the
+agent to let one finish first; it hands every worker the same scope and recording rules, so the
+swarm stays in bounds and its findings land in the same place. Each worker, and the cap, show in
+the feed, and a running worker keeps the run open just like a scan.
 
 Loops get a nudge, not a kill switch. The same call made three times (then six, nine…), or forty
 tool calls without recording anything, puts a message in front of the agent at its next step:
