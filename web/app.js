@@ -87,10 +87,15 @@ async function newSession() {
       <div class="control"><label class="label is-small">Max $</label><input class="input is-small" id="f-usd" type="number" step="0.5" placeholder="5"></div>
       <div class="control"><label class="label is-small">Max steps</label><input class="input is-small" id="f-steps" type="number" placeholder="200"></div>
     </div>
+    <hr>
+    <p class="label">Extra MCP servers <span class="muted">(optional — give the agent more tools for this run)</span></p>
+    <div id="f-mcp" class="mcp-editor"></div>
+    <p class="help">local runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); remote is an MCP URL. The recorder is always attached.</p>
     <div class="field mt-4"><button class="button is-link" id="f-go">Create</button>
       <a class="button is-light" href="#/">Cancel</a>
       <span class="has-text-danger ml-2" id="f-err"></span></div>
   </div>`;
+  const mcp = mcpEditor("f-mcp");
   document.getElementById("f-profile").onchange = (e) => {
     const p = profiles.find((x) => x.id === e.target.value);
     if (!p) return;
@@ -100,6 +105,7 @@ async function newSession() {
     document.getElementById("f-kind").value = p.goal_kind || "bugbounty";
     document.getElementById("f-usd").value = b.maxUsd ?? "";
     document.getElementById("f-steps").value = b.maxSteps ?? "";
+    mcp.set(JSON.parse(p.mcp_json || "[]"));
   };
   document.getElementById("f-go").onclick = async () => {
     try {
@@ -108,6 +114,7 @@ async function newSession() {
         scope: val("f-scope").split("\n").map((x) => x.trim()).filter(Boolean),
         baseUrl: val("f-base"), model: val("f-model"),
         budget: { maxUsd: +val("f-usd") || undefined, maxSteps: +val("f-steps") || undefined },
+        mcp: mcp.get(),
       };
       const { id } = await api("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       location.hash = "/s/" + id;
@@ -115,6 +122,47 @@ async function newSession() {
   };
 }
 const val = (id) => document.getElementById(id).value.trim();
+
+// A small repeatable editor for custom MCP servers, shared by New session and
+// Profiles. Each row is a name, a type (local command / remote url) and one value;
+// .get() returns the structured array the API expects, .set() loads one in.
+function mcpEditor(mountId) {
+  const mount = document.getElementById(mountId);
+  mount.innerHTML = `<div class="mcp-rows"></div>
+    <button type="button" class="button is-small is-light" id="${mountId}-add">+ add MCP server</button>`;
+  const rowsEl = mount.querySelector(".mcp-rows");
+  const addRow = (m = {}) => {
+    const remote = m.type === "remote";
+    const row = document.createElement("div");
+    row.className = "mcp-row";
+    row.innerHTML = `
+      <input class="input is-small mcp-name" placeholder="name" value="${esc(m.name || "")}">
+      <div class="select is-small"><select class="mcp-type">
+        <option value="local" ${remote ? "" : "selected"}>local · command</option>
+        <option value="remote" ${remote ? "selected" : ""}>remote · url</option>
+      </select></div>
+      <input class="input is-small mono mcp-val" value="${esc(remote ? (m.url || "") : (m.command || []).join(" "))}"
+        placeholder="${remote ? "https://mcp.example.com/sse" : "bunx my-mcp-server --flag"}">
+      <button type="button" class="button is-small mcp-del" title="remove">✕</button>`;
+    row.querySelector(".mcp-del").onclick = () => row.remove();
+    row.querySelector(".mcp-type").onchange = (e) =>
+      (row.querySelector(".mcp-val").placeholder = e.target.value === "remote" ? "https://mcp.example.com/sse" : "bunx my-mcp-server --flag");
+    rowsEl.appendChild(row);
+  };
+  document.getElementById(`${mountId}-add`).onclick = () => addRow();
+  return {
+    set(list) { rowsEl.innerHTML = ""; (list || []).forEach(addRow); },
+    get() {
+      return [...rowsEl.querySelectorAll(".mcp-row")].map((r) => {
+        const name = r.querySelector(".mcp-name").value.trim();
+        const type = r.querySelector(".mcp-type").value;
+        const v = r.querySelector(".mcp-val").value.trim();
+        if (!name || !v) return null;
+        return type === "remote" ? { name, type: "remote", url: v } : { name, type: "local", command: v };
+      }).filter(Boolean);
+    },
+  };
+}
 
 // ---------------- profiles: preconfigure once, pick at session start ----------------
 async function profilesView() {
@@ -140,19 +188,24 @@ async function profilesView() {
           <div class="control"><input class="input is-small" id="p-usd" type="number" step="0.5" placeholder="max $"></div>
           <div class="control"><input class="input is-small" id="p-steps" type="number" placeholder="max steps"></div>
         </div>
-        <button class="button is-link is-small" id="p-save">Save profile</button>
+        <p class="label is-small mt-2">MCP servers <span class="muted">(optional)</span></p>
+        <div id="p-mcp" class="mcp-editor"></div>
+        <button class="button is-link is-small mt-3" id="p-save">Save profile</button>
         <span class="has-text-danger ml-2" id="p-err"></span>
       </div>
     </div>
   </div>`;
   const list = document.getElementById("prof-list");
+  const mcp = mcpEditor("p-mcp");
   const paint = (rows) => {
     list.innerHTML = rows.length ? rows.map((p) => {
       const b = JSON.parse(p.budget_json || "{}");
+      const servers = JSON.parse(p.mcp_json || "[]");
       const cap = [b.maxUsd ? "$" + b.maxUsd : null, b.maxSteps ? b.maxSteps + " steps" : null].filter(Boolean).join(" · ") || "no cap";
+      const mcpNote = servers.length ? ` · ${servers.length} MCP` : "";
       return `<div class="hpanel"><div class="hpanel-head" style="cursor:default">
         <div class="hp-main"><div class="hp-title">${esc(p.name)}</div>
-          <div class="hp-peek">${esc(p.model) || "<span class='muted'>no model set</span>"} · ${esc(p.goal_kind)} · ${cap}</div>
+          <div class="hp-peek">${esc(p.model) || "<span class='muted'>no model set</span>"} · ${esc(p.goal_kind)} · ${cap}${mcpNote}</div>
           <div class="hp-peek mono">${esc(p.base_url) || "<span class='muted'>no endpoint</span>"}</div></div>
         <button class="button is-small is-light del" data-id="${p.id}">Delete</button></div></div>`;
     }).join("") : `<p class="muted">No profiles yet.</p>`;
@@ -167,10 +220,12 @@ async function profilesView() {
       const body = {
         name: val("p-name"), baseUrl: val("p-base"), model: val("p-model"), goalKind: val("p-kind"),
         budget: { maxUsd: +val("p-usd") || undefined, maxSteps: +val("p-steps") || undefined },
+        mcp: mcp.get(),
       };
       if (!body.name) throw new Error("name is required");
       await api("/api/profiles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       ["p-name", "p-base", "p-model", "p-usd", "p-steps"].forEach((id) => (document.getElementById(id).value = ""));
+      mcp.set([]);
       paint(await api("/api/profiles"));
     } catch (e) { document.getElementById("p-err").textContent = e.message; }
   };
@@ -252,8 +307,11 @@ function renderRunBtns() {
 function renderScope() {
   const el = document.getElementById("scope-chips"); if (!el) return;
   const scope = JSON.parse(cur.session.scope_json || "[]");
-  el.innerHTML = scope.map((e) => `<span class="tag is-light scope-chip">${esc(e.value)}</span>`).join(" ")
-    + ` <a class="tag is-link is-light clickable" id="edit-scope">edit</a>`;
+  let mcp = [];
+  try { mcp = JSON.parse(cur.session.config_json || "{}").mcp || []; } catch {}
+  el.innerHTML = scope.map((e) => `<span class="tag is-light scope-chip" title="${esc(e.value)}">${esc(e.value)}</span>`).join(" ")
+    + ` <a class="tag is-link is-light clickable" id="edit-scope">edit</a>`
+    + mcp.map((m) => `<span class="tag is-info is-light scope-chip" title="${esc(m.type)} MCP">⚙ ${esc(m.name)}</span>`).join(" ");
   document.getElementById("edit-scope").onclick = async () => {
     const next = prompt("Scope (one per line):", scope.map((e) => e.value).join("\n"));
     if (next == null) return;

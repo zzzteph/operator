@@ -41,20 +41,31 @@ If an endpoint does not report a dollar cost, the session meter shows tokens ins
 ## A session
 
 1. **New session.** A title and a goal in plain words — "find and chain vulns on the in-scope apps".
+   Pick a saved profile and the model and budget fill in for you.
 2. **Scope,** one entry per line. A domain covers all of its subdomains; hosts, URLs and CIDRs
    work too. The agent stays inside it, and you can change it while it runs.
 3. **CTF or bug bounty,** then **Start.**
 
-From there the board fills in on its own. Click a hypothesis to see its reasoning and evidence.
-The findings and endpoints tabs are tables you can search and filter; the activity tab is the
-raw step log if you want it.
+From there the hypotheses fill in on their own — one list of panels, each with a status and a
+confidence meter. Click one to read its reasoning and evidence in place; nothing opens in a
+pop-up. Chains work the same way: a panel per chain that expands to show the steps to impact.
+The findings and endpoints tabs are tables you can search, filter and sort; the activity tab is
+the raw step log if you want it.
 
 ## Built to stay out of your way at scale
 
-A real run turns up thousands of endpoints and findings. Every list is filtered and paged on the
-server, so the page stays quick whether a session has ten rows or ten thousand — the browser only
-ever holds one page. Narrow things with the search box and the filter chips; the board shows a
-count on each column and the top of the stack, and you filter to go deeper.
+A real run turns up thousands of endpoints and findings. Every list is filtered, sorted and paged
+on the server, so the page stays quick whether a session has ten rows or ten thousand — the
+browser only ever holds one page. Narrow things with the search box and the filter chips, sort by
+confidence or severity, and page through. Long titles, URLs and evidence wrap or scroll inside
+their panel instead of breaking the layout.
+
+## Profiles and extra tools
+
+Save the models you use as **profiles** — a model endpoint, a type and a budget — and pick one
+when you start a session instead of retyping it. You can also attach **MCP servers** to a run,
+local (a command) or remote (a URL), to hand the agent more tools. Full list of knobs is in
+[docs/CONFIG.md](docs/CONFIG.md).
 
 ## Stop and cost
 

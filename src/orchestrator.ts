@@ -18,15 +18,19 @@ import * as log from "./log.ts";
 import type { ScopeEntry } from "./scope.ts";
 
 interface Running { host: any; abort: AbortController; }
+interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
 const running = new Map<string, Running>();
 
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
 const DATA = new URL("../data/", import.meta.url).pathname;
 
-function briefing(s: store.SessionRow, scope: ScopeEntry[]): string {
+function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = []): string {
   const lines = scope.map((e) => `  - ${e.value} (${e.kind})`).join("\n");
   const inScopeHint = scope.some((e) => e.kind === "domain")
     ? "A domain in scope means that domain and every subdomain and path under it — nothing else."
+    : "";
+  const mcpHint = mcpNames.length
+    ? `\nExtra MCP tool servers are attached to this run for you to use: ${mcpNames.join(", ")}.\n`
     : "";
   return [
     `You are an authorized penetration tester. This engagement is fully authorized by the asset owner.`,
@@ -39,6 +43,7 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[]): string {
     `You have a normal shell and these scanners on PATH: nuclei, subfinder, dnsx, httpx, katana,`,
     `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. Seeded inputs:`,
     `a subdomain wordlist at ${join(DATA, "subdomains.txt")} and a payload set at ${join(DATA, "payloads.json")}.`,
+    mcpHint,
     ``,
     `Record your work as you go with the operator_* tools — this is required, it is how your work is tracked:`,
     `  • operator_hypothesis_create before you start testing an idea; operator_hypothesis_update as you learn`,
@@ -57,7 +62,7 @@ export async function start(id: string): Promise<void> {
   if (running.has(id)) return;
   const s = store.getSession(id);
   if (!s) throw new Error("no such session");
-  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; budget?: any };
+  const cfg = JSON.parse(s.config_json) as { model?: string; providerID?: string; baseUrl?: string; budget?: any; mcp?: McpServer[] };
   if (!cfg.model || !cfg.baseUrl) throw new Error("no model/provider configured");
 
   const apiKey = process.env[`OPERATOR_KEY_${id}`] || process.env.OPERATOR_PROVIDER_KEY || "";
@@ -69,6 +74,19 @@ export async function start(id: string): Promise<void> {
 
   // Per-session opencode config: OpenAI-compatible provider + the recorder MCP, websearch off (strict scope).
   const providerID = cfg.providerID || "operator-llm";
+  // Any MCP servers the user attached to this run, plus the recorder (which always
+  // wins the "operator" name so a custom server can't shadow it).
+  const servers: Record<string, unknown> = {};
+  for (const m of cfg.mcp ?? []) {
+    servers[m.name] = m.type === "remote"
+      ? { type: "remote", url: m.url, enabled: true }
+      : { type: "local", command: m.command, environment: m.env ?? {}, enabled: true };
+  }
+  servers.operator = {
+    type: "local",
+    command: ["bun", "run", RECORDER],
+    environment: { OPERATOR_SESSION: id, OPERATOR_DB: process.env.OPERATOR_DB || "./operator.db" },
+  };
   writeFileSync(join(workspace, "opencode.jsonc"), JSON.stringify({
     $schema: "https://opencode.ai/config.json",
     provider: {
@@ -78,15 +96,7 @@ export async function start(id: string): Promise<void> {
         models: { [cfg.model]: {} },
       },
     },
-    mcp: {
-      servers: {
-        operator: {
-          type: "local",
-          command: ["bun", "run", RECORDER],
-          environment: { OPERATOR_SESSION: id, OPERATOR_DB: process.env.OPERATOR_DB || "./operator.db" },
-        },
-      },
-    },
+    mcp: { servers },
     permissions: [
       { action: "shell", resource: "*", effect: "allow" },
       { action: "websearch", resource: "*", effect: "deny" },
@@ -145,7 +155,7 @@ export async function start(id: string): Promise<void> {
   })();
 
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
-  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope) }, { signal: abort.signal })
+  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, (cfg.mcp ?? []).map((m) => m.name)) }, { signal: abort.signal })
     .catch((err: any) => store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }));
 }
 

@@ -91,8 +91,9 @@ function migrate(d: Database) {
   CREATE INDEX IF NOT EXISTS idx_asset_session ON assets(session_id, kind);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_uniq ON assets(session_id, kind, value);
   `);
-  // migrate older DBs that predate the confidence column
+  // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
+  try { d.exec("ALTER TABLE profiles ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'"); } catch { /* already present */ }
 }
 
 const now = () => Date.now();
@@ -156,19 +157,19 @@ export function updateHypothesis(id: string, status?: HypothesisStatus, evidence
 // ---- profiles: preconfigured model/gateway/budget, chosen when starting a session ----
 export interface ProfileRow {
   id: string; name: string; model: string; provider_id: string; base_url: string;
-  goal_kind: string; budget_json: string; created_at: number;
+  goal_kind: string; budget_json: string; mcp_json: string; created_at: number;
 }
 export function listProfiles(): ProfileRow[] {
   return open().query(`SELECT * FROM profiles ORDER BY name`).all() as ProfileRow[];
 }
 export function createProfile(p: {
-  name: string; model: string; providerID?: string; baseUrl: string; goalKind?: string; budget?: unknown;
+  name: string; model: string; providerID?: string; baseUrl: string; goalKind?: string; budget?: unknown; mcp?: unknown;
 }): string {
   const id = uid("prof");
-  open().query(`INSERT INTO profiles (id,name,model,provider_id,base_url,goal_kind,budget_json,created_at)
-                VALUES (?,?,?,?,?,?,?,?)`)
+  open().query(`INSERT INTO profiles (id,name,model,provider_id,base_url,goal_kind,budget_json,mcp_json,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)`)
     .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.baseUrl, p.goalKind ?? "bugbounty",
-         JSON.stringify(p.budget ?? {}), now());
+         JSON.stringify(p.budget ?? {}), JSON.stringify(p.mcp ?? []), now());
   return id;
 }
 export function deleteProfile(id: string) { open().query(`DELETE FROM profiles WHERE id=?`).run(id); }

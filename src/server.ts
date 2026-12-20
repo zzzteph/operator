@@ -27,6 +27,32 @@ function pageParams(u: URL): store.PageQuery {
   };
 }
 
+// Custom MCP servers a run may attach. We normalize to opencode's shape and drop
+// anything malformed. "operator" is reserved for the recorder and never overridable.
+// local → a command (string is split on whitespace); remote → an https URL.
+interface McpServer { name: string; type: "local" | "remote"; command?: string[]; url?: string; env?: Record<string, string>; }
+function normalizeMcp(input: unknown): McpServer[] {
+  if (!Array.isArray(input)) return [];
+  const out: McpServer[] = [];
+  for (const raw of input.slice(0, 10)) {
+    const m = raw as any;
+    const name = typeof m?.name === "string" ? m.name.trim().slice(0, 40) : "";
+    if (!name || name === "operator" || out.some((x) => x.name === name)) continue;
+    if (m.type === "remote") {
+      const url = typeof m.url === "string" ? m.url.trim() : "";
+      if (/^https?:\/\//i.test(url)) out.push({ name, type: "remote", url });
+    } else {
+      let cmd = m.command;
+      if (typeof cmd === "string") cmd = cmd.trim().split(/\s+/).filter(Boolean);
+      if (Array.isArray(cmd) && cmd.length) {
+        const env = m.env && typeof m.env === "object" ? m.env : undefined;
+        out.push({ name, type: "local", command: cmd.map(String), ...(env ? { env } : {}) });
+      }
+    }
+  }
+  return out;
+}
+
 async function serveStatic(path: string): Promise<Response> {
   const safe = path.replace(/\.\.+/g, ".").replace(/^\/+/, "");
   const file = Bun.file(DIR + (safe || "index.html"));
@@ -61,6 +87,7 @@ const server = Bun.serve({
         const id = store.createProfile({
           name: b.name, model: b.model ?? "", providerID: b.providerID ?? "operator-llm",
           baseUrl: b.baseUrl ?? "", goalKind: b.goalKind ?? "bugbounty", budget: b.budget ?? {},
+          mcp: normalizeMcp(b.mcp),
         });
         return json({ id });
       }
@@ -93,7 +120,8 @@ const server = Bun.serve({
         const scope = parseScope(b.scope ?? []);
         // config_json never stores the API key — only non-secret shape.
         const config = { model: b.model ?? "", providerID: b.providerID ?? "openai-compatible",
-                         baseUrl: b.baseUrl ?? "", budget: b.budget ?? {}, netGuard: b.netGuard ?? (b.goalKind !== "ctf") };
+                         baseUrl: b.baseUrl ?? "", budget: b.budget ?? {}, netGuard: b.netGuard ?? (b.goalKind !== "ctf"),
+                         mcp: normalizeMcp(b.mcp) };
         const id = store.createSession({
           title: b.title, goalKind: b.goalKind === "ctf" ? "ctf" : "bugbounty",
           goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
