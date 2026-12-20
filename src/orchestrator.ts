@@ -66,8 +66,9 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     `Before each tool call, write one short sentence on what you are about to do and why (e.g. "Checking whether`,
     `the order endpoint checks ownership by requesting another account's order"). The operator watches that line.`,
     `This run is unattended. Nobody reads your messages while it runs and nobody will reply, so never stop to report`,
-    `progress, ask what to do next or offer options. When something is unclear, decide for yourself within the scope,`,
-    `note the assumption with operator_note_write, and carry on.`,
+    `progress, ask what to do next or offer options. Do not ask questions — there is no one to answer and the ask`,
+    `tool is disabled, so a question only wastes a turn. When something is unclear, decide for yourself within the`,
+    `scope, note the assumption with operator_note_write, and carry on.`,
     ``,
     `Long scans: the shell moves a command to the background after about 2 minutes, and its result reaches you by`,
     `itself later as a <background-result> message. Keep working on other leads meanwhile; when you have nothing else`,
@@ -92,8 +93,8 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
 function childBrief(scope: ScopeEntry[]): string {
   const lines = scope.map((e) => `  - ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
   return [
-    `operator: you are a worker in an authorized, unattended penetration test. Nobody answers`,
-    `questions — decide for yourself within the scope and carry on.`,
+    `operator: you are a worker in an authorized, unattended penetration test. Do not ask questions —`,
+    `there is no one to answer and the ask tool is disabled; decide for yourself within the scope and carry on.`,
     ``,
     `STRICT SCOPE — touch nothing outside this list:`,
     lines || "  (nothing in scope)",
