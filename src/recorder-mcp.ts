@@ -24,10 +24,10 @@ const server = new McpServer({ name: "operator-recorder", version: "0.1.0" });
 server.registerTool("hypothesis_create", {
   title: "Record a hypothesis",
   description: "Record a new attack hypothesis (an idea you intend to test). Returns its id. " +
-    "Create one BEFORE you start testing an idea, so your work is tracked.",
-  inputSchema: { title: z.string(), rationale: z.string().optional() },
-}, async ({ title, rationale }) => {
-  const id = store.createHypothesis(SESSION!, title, rationale ?? "");
+    "Create one BEFORE you start testing an idea, so your work is tracked. confidence is 0-100.",
+  inputSchema: { title: z.string(), rationale: z.string().optional(), confidence: z.number().min(0).max(100).optional() },
+}, async ({ title, rationale, confidence }) => {
+  const id = store.createHypothesis(SESSION!, title, rationale ?? "", confidence);
   store.logEvent(SESSION!, "hypothesis.create", { id, title }, "hypothesis_create");
   return ok(id);
 });
@@ -35,14 +35,15 @@ server.registerTool("hypothesis_create", {
 server.registerTool("hypothesis_update", {
   title: "Update a hypothesis",
   description: "Move a hypothesis along: status proposed→testing→confirmed/refuted/abandoned, " +
-    "and/or append a line of evidence. Call this as you learn more.",
+    "update confidence (0-100), and/or append a line of evidence. Call this as you learn more.",
   inputSchema: {
     id: z.string(),
     status: z.enum(["proposed", "testing", "confirmed", "refuted", "abandoned"]).optional(),
     evidence: z.string().optional(),
+    confidence: z.number().min(0).max(100).optional(),
   },
-}, async ({ id, status, evidence }) => {
-  store.updateHypothesis(id, status, evidence);
+}, async ({ id, status, evidence, confidence }) => {
+  store.updateHypothesis(id, status, evidence, confidence);
   store.logEvent(SESSION!, "hypothesis.update", { id, status }, "hypothesis_update");
   return ok(`updated ${id}`);
 });

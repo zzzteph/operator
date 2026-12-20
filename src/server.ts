@@ -52,6 +52,20 @@ const server = Bun.serve({
 
       if (p === "/api/sessions" && req.method === "GET") return json(store.listSessions());
 
+      // ---- profiles: preconfigured model/gateway/budget ----
+      if (p === "/api/profiles" && req.method === "GET") return json(store.listProfiles());
+      if (p === "/api/profiles" && req.method === "POST") {
+        const b = await req.json().catch(() => ({})) as any;
+        if (!b.name) return bad("profile name is required");
+        const id = store.createProfile({
+          name: b.name, model: b.model ?? "", providerID: b.providerID ?? "operator-llm",
+          baseUrl: b.baseUrl ?? "", goalKind: b.goalKind ?? "bugbounty", budget: b.budget ?? {},
+        });
+        return json({ id });
+      }
+      const pm = p.match(/^\/api\/profiles\/([^/]+)$/);
+      if (pm && req.method === "DELETE") { store.deleteProfile(pm[1]!); return json({ ok: true }); }
+
       // ---- log / export for later analysis (dotted paths, matched before the generic router) ----
       const lm = p.match(/^\/api\/sessions\/([^/]+)\/log\.jsonl$/);
       if (lm && req.method === "GET") {
@@ -183,11 +197,27 @@ function seedDemo(id: string, n: number) {
   }));
   store.recordAssets(id, assets);
   const hcount = Math.max(5, Math.floor(n / 10));
+  const confirmed: string[] = [];
   for (let i = 0; i < hcount; i++) {
+    const conf = 25 + ((i * 37) % 70); // spread 25–94 for the confidence meter
     const hid = store.createHypothesis(id, `${["IDOR", "SQLi", "XSS", "SSRF", "Auth bypass"][i % 5]} on ${paths[i % paths.length]}`,
-      "auto-seeded demo hypothesis for load testing the board");
-    store.updateHypothesis(hid, stduses[i % stduses.length]);
+      "auto-seeded demo hypothesis for load testing the list", conf);
+    const st = stduses[i % stduses.length]!;
+    store.updateHypothesis(hid, st);
+    if (st === "confirmed") confirmed.push(hid);
     if (i % 7 === 0) store.recordFinding({ sessionId: id, hypothesisId: hid, severity: sevs[i % sevs.length]!, detail: `demo finding #${i}` });
+  }
+  if (confirmed.length) {
+    store.recordChain({ sessionId: id, hypothesisIds: confirmed.slice(0, 2),
+      steps: ["Enumerate /users?id= and observe no ownership check (IDOR)",
+              "Harvest another user's session token from the returned profile",
+              "Replay token against /admin — role check trusts the token only",
+              "Reach the admin export and pull the full customer table"],
+      impact: "Account takeover → full customer data export" });
+    store.recordChain({ sessionId: id, hypothesisIds: confirmed.slice(0, 1),
+      steps: ["Reflected XSS on /search?q=", "Steal the session cookie of a logged-in admin",
+              "Pivot to /admin with the stolen cookie"],
+      impact: "Stored session theft of an admin user" });
   }
   store.logEvent(id, "demo.seed", { n });
 }

@@ -22,6 +22,7 @@ function route() {
   const h = location.hash.slice(1) || "/";
   if (h === "/" || h === "") return listSessions();
   if (h === "/new") return newSession();
+  if (h === "/profiles") return profilesView();
   const m = h.match(/^\/s\/([^/?]+)/);
   if (m) return sessionView(m[1]);
   listSessions();
@@ -49,10 +50,22 @@ async function listSessions() {
 }
 
 // ---------------- new session ----------------
-function newSession() {
+async function newSession() {
+  const profiles = await api("/api/profiles").catch(() => []);
   view.innerHTML = `
   <h1 class="title is-4">New session</h1>
   <div class="box" style="max-width:720px">
+    <div class="field"><label class="label">Profile</label>
+      <div class="is-flex" style="gap:.5rem;align-items:center">
+        <div class="select is-fullwidth"><select id="f-profile">
+          <option value="">— choose a profile to prefill model, type & budget —</option>
+          ${profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
+        </select></div>
+        <a class="button is-light" href="#/profiles">Manage</a>
+      </div>
+      <p class="help">${profiles.length ? "Pick a profile and the fields below fill in. You can still tweak them." : "No profiles yet — <a href='#/profiles'>set one up</a> so next time you just pick it."}</p>
+    </div>
+    <hr>
     <div class="field"><label class="label">Title</label>
       <input class="input" id="f-title" placeholder="acme bug bounty"></div>
     <div class="field"><label class="label">Goal</label>
@@ -78,6 +91,16 @@ function newSession() {
       <a class="button is-light" href="#/">Cancel</a>
       <span class="has-text-danger ml-2" id="f-err"></span></div>
   </div>`;
+  document.getElementById("f-profile").onchange = (e) => {
+    const p = profiles.find((x) => x.id === e.target.value);
+    if (!p) return;
+    const b = JSON.parse(p.budget_json || "{}");
+    document.getElementById("f-base").value = p.base_url || "";
+    document.getElementById("f-model").value = p.model || "";
+    document.getElementById("f-kind").value = p.goal_kind || "bugbounty";
+    document.getElementById("f-usd").value = b.maxUsd ?? "";
+    document.getElementById("f-steps").value = b.maxSteps ?? "";
+  };
   document.getElementById("f-go").onclick = async () => {
     try {
       const body = {
@@ -93,11 +116,71 @@ function newSession() {
 }
 const val = (id) => document.getElementById(id).value.trim();
 
+// ---------------- profiles: preconfigure once, pick at session start ----------------
+async function profilesView() {
+  const rows = await api("/api/profiles").catch(() => []);
+  view.innerHTML = `
+  <div class="is-flex is-justify-content-space-between is-align-items-center">
+    <h1 class="title is-4 mb-0">Profiles</h1><a href="#/new" class="muted">new session →</a>
+  </div>
+  <p class="muted mt-1 mb-4">A profile is a saved model + type + budget. Set one up here and picking it when you start a session fills the rest in.</p>
+  <div class="columns">
+    <div class="column is-7">
+      <div id="prof-list"></div>
+    </div>
+    <div class="column is-5">
+      <div class="box">
+        <p class="label">New profile</p>
+        <div class="field"><input class="input" id="p-name" placeholder="name (e.g. DeepSeek · cheap)"></div>
+        <div class="field"><input class="input" id="p-base" placeholder="https://api.deepseek.com/v1"></div>
+        <div class="field"><input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
+        <div class="field"><div class="select is-fullwidth"><select id="p-kind">
+          <option value="bugbounty">bug bounty</option><option value="ctf">CTF</option></select></div></div>
+        <div class="field is-grouped">
+          <div class="control"><input class="input is-small" id="p-usd" type="number" step="0.5" placeholder="max $"></div>
+          <div class="control"><input class="input is-small" id="p-steps" type="number" placeholder="max steps"></div>
+        </div>
+        <button class="button is-link is-small" id="p-save">Save profile</button>
+        <span class="has-text-danger ml-2" id="p-err"></span>
+      </div>
+    </div>
+  </div>`;
+  const list = document.getElementById("prof-list");
+  const paint = (rows) => {
+    list.innerHTML = rows.length ? rows.map((p) => {
+      const b = JSON.parse(p.budget_json || "{}");
+      const cap = [b.maxUsd ? "$" + b.maxUsd : null, b.maxSteps ? b.maxSteps + " steps" : null].filter(Boolean).join(" · ") || "no cap";
+      return `<div class="hpanel"><div class="hpanel-head" style="cursor:default">
+        <div class="hp-main"><div class="hp-title">${esc(p.name)}</div>
+          <div class="hp-peek">${esc(p.model) || "<span class='muted'>no model set</span>"} · ${esc(p.goal_kind)} · ${cap}</div>
+          <div class="hp-peek mono">${esc(p.base_url) || "<span class='muted'>no endpoint</span>"}</div></div>
+        <button class="button is-small is-light del" data-id="${p.id}">Delete</button></div></div>`;
+    }).join("") : `<p class="muted">No profiles yet.</p>`;
+    list.querySelectorAll(".del").forEach((btn) => (btn.onclick = async () => {
+      await api(`/api/profiles/${btn.dataset.id}`, { method: "DELETE" });
+      paint(await api("/api/profiles"));
+    }));
+  };
+  paint(rows);
+  document.getElementById("p-save").onclick = async () => {
+    try {
+      const body = {
+        name: val("p-name"), baseUrl: val("p-base"), model: val("p-model"), goalKind: val("p-kind"),
+        budget: { maxUsd: +val("p-usd") || undefined, maxSteps: +val("p-steps") || undefined },
+      };
+      if (!body.name) throw new Error("name is required");
+      await api("/api/profiles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      ["p-name", "p-base", "p-model", "p-usd", "p-steps"].forEach((id) => (document.getElementById(id).value = ""));
+      paint(await api("/api/profiles"));
+    } catch (e) { document.getElementById("p-err").textContent = e.message; }
+  };
+}
+
 // ---------------- session view ----------------
 let sse = null, cur = null;
 async function sessionView(id) {
   if (sse) { sse.close(); sse = null; }
-  const tab = new URLSearchParams(location.hash.split("?")[1] || "").get("tab") || "board";
+  const tab = new URLSearchParams(location.hash.split("?")[1] || "").get("tab") || "hypotheses";
   const { session, counts } = await api(`/api/sessions/${id}`);
   cur = { id, session, counts, tab };
   view.innerHTML = `
@@ -128,14 +211,14 @@ async function sessionView(id) {
     const costEl = view.querySelector(".cost");
     if (costEl) costEl.innerHTML = `<strong>${fmtCost(d.session.cost_usd)}</strong> <span class="muted">· ${num(d.session.tokens_in + d.session.tokens_out)} tok · ${num(d.session.steps)} steps</span>`;
     renderTabs(); renderRunBtns();
-    if (cur.tab === "board" || cur.tab === "activity") liveRefresh();
+    if (cur.tab === "hypotheses" || cur.tab === "activity") liveRefresh();
   };
 }
 
 function tabsDef() {
   const c = cur.counts;
   return [
-    ["board", `Hypotheses (${num(c.hypotheses)})`],
+    ["hypotheses", `Hypotheses (${num(c.hypotheses)})`],
     ["findings", `Findings (${num(c.findings)})`],
     ["endpoints", `Endpoints (${num(c.assets)})`],
     ["chains", `Chains (${num(c.chains)})`],
@@ -181,7 +264,7 @@ function renderScope() {
 
 function renderTab() {
   const b = document.getElementById("tab-body");
-  if (cur.tab === "board") return renderBoard(b);
+  if (cur.tab === "hypotheses") return renderHypotheses(b);
   if (cur.tab === "findings") return renderTable(b, "findings", findingsCols, severityFacets());
   if (cur.tab === "endpoints") return renderTable(b, "assets", assetCols, kindFacets());
   if (cur.tab === "chains") return renderChains(b);
@@ -189,39 +272,87 @@ function renderTab() {
 }
 let liveRefresh = () => {};
 
-// ---- board: 5 status columns, each a capped page with a count badge ----
-const STATUSES = ["proposed", "testing", "confirmed", "refuted", "abandoned"];
-async function renderBoard(b) {
-  b.innerHTML = `<div class="board">${STATUSES.map((s) => `
-    <section class="col"><header><span class="tag st-${s}">${s}</span><span id="c-${s}" class="muted">0</span></header>
-    <div class="body" id="col-${s}"></div></section>`).join("")}</div>`;
-  const load = async () => {
-    await Promise.all(STATUSES.map(async (s) => {
-      const r = await api(`/api/sessions/${cur.id}/hypotheses?status=${s}&limit=25`);
-      document.getElementById(`c-${s}`).textContent = num(r.total);
-      document.getElementById(`col-${s}`).innerHTML =
-        r.rows.map(hypCard).join("") +
-        (r.total > r.rows.length ? `<p class="muted has-text-centered p-2">+${num(r.total - r.rows.length)} more — filter to see</p>` : "")
-        || `<p class="muted p-2">none</p>`;
-      document.querySelectorAll(`#col-${s} .hyp`).forEach((c) => (c.onclick = () => openHyp(c.dataset.id)));
+// ---- hypotheses: one list of panels. Filter by status, search, page. A panel
+// shows status + confidence + a one-line peek; click it to expand rationale and
+// evidence inline (no popups). Everything we show is already in the row, so a
+// click costs no request and the DOM still holds at most one page of panels.
+const HSTATUS = ["proposed", "testing", "confirmed", "refuted", "abandoned"];
+const expanded = new Set(); // hypothesis ids currently open, kept across live refresh
+function renderHypotheses(b) {
+  const state = { q: "", status: "", offset: 0, limit: 20 };
+  b.innerHTML = `
+    <div class="is-flex is-align-items-center mb-3" style="gap:1rem;flex-wrap:wrap">
+      <input class="input" style="max-width:320px" id="h-q" placeholder="search title or rationale…">
+      <div class="facets" id="h-facets"></div>
+    </div>
+    <div id="h-list"></div>
+    <div class="pager mt-3"><button class="button is-small" id="h-prev">‹ Prev</button>
+      <span id="h-info" class="muted"></span>
+      <button class="button is-small" id="h-next">Next ›</button></div>`;
+  const facets = () => {
+    const c = cur.counts.hypothesesByStatus || {};
+    const total = Object.values(c).reduce((a, n) => a + n, 0);
+    const chip = (v, label, n) =>
+      `<span class="tag st-chip ${v ? "st-" + v : "is-light"} ${state.status === v ? "active" : ""}" data-v="${v}">${label} <span class="ml-1 muted">${num(n)}</span></span>`;
+    return chip("", "all", total) + HSTATUS.map((s) => chip(s, s, c[s] || 0)).join("");
+  };
+  const paintFacets = () => {
+    const el = document.getElementById("h-facets"); if (!el) return;
+    el.innerHTML = facets();
+    el.querySelectorAll(".tag").forEach((t) => (t.onclick = () => {
+      state.status = t.dataset.v; state.offset = 0; load();
     }));
   };
+  const load = async () => {
+    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset });
+    if (state.q) qs.set("q", state.q);
+    if (state.status) qs.set("status", state.status);
+    const r = await api(`/api/sessions/${cur.id}/hypotheses?${qs}`);
+    const list = document.getElementById("h-list"); if (!list) return;
+    list.innerHTML = r.rows.map(hypPanel).join("")
+      || `<p class="muted has-text-centered p-5">No hypotheses ${state.q || state.status ? "match that filter" : "yet"}.</p>`;
+    list.querySelectorAll(".hpanel-head").forEach((head) => (head.onclick = () => {
+      const panel = head.parentElement, id = panel.dataset.id;
+      panel.classList.toggle("open");
+      panel.classList.contains("open") ? expanded.add(id) : expanded.delete(id);
+    }));
+    const from = r.total ? r.offset + 1 : 0, to = Math.min(r.offset + r.limit, r.total);
+    document.getElementById("h-info").textContent = `${num(from)}–${num(to)} of ${num(r.total)}`;
+    document.getElementById("h-prev").disabled = r.offset <= 0;
+    document.getElementById("h-next").disabled = to >= r.total;
+    paintFacets();
+  };
+  document.getElementById("h-q").oninput = debounce((e) => { state.q = e.target.value.trim(); state.offset = 0; load(); });
+  document.getElementById("h-prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); load(); };
+  document.getElementById("h-next").onclick = () => { state.offset += state.limit; load(); };
   liveRefresh = debounce(load, 400);
+  paintFacets();
   load();
 }
-const hypCard = (h) => `<div class="hyp" data-id="${h.id}"><div class="t">${esc(h.title)}</div>
-  <div class="r">${esc(h.rationale).slice(0, 110)}</div></div>`;
-
-async function openHyp(hid) {
-  const list = await api(`/api/sessions/${cur.id}/hypotheses?limit=500`);
-  const h = list.rows.find((x) => x.id === hid); if (!h) return;
+function hypPanel(h) {
   const ev = JSON.parse(h.evidence_json || "[]");
-  modal(`${esc(h.title)}`, `
-    <p>${statusTag(h.status)}</p>
-    <p class="mt-2">${esc(h.rationale) || "<span class='muted'>no rationale</span>"}</p>
-    <h3 class="label mt-4">Evidence</h3>
-    ${ev.length ? `<ul>${ev.map((e) => `<li class="mono">• ${esc(e)}</li>`).join("")}</ul>` : `<p class="muted">none yet</p>`}
-    <p class="muted mt-3 mono" style="font-size:.7rem">${h.id}</p>`);
+  const conf = h.confidence == null ? null : Math.max(0, Math.min(100, h.confidence));
+  const lvl = conf == null ? "" : conf >= 70 ? "conf-hi" : conf >= 40 ? "conf-mid" : "conf-lo";
+  const peek = esc(h.rationale).slice(0, 150) || "no rationale yet";
+  return `<div class="hpanel ${expanded.has(h.id) ? "open" : ""}" data-id="${h.id}">
+    <div class="hpanel-head">
+      <span class="chev">▸</span>
+      <span class="tag st-${h.status}">${h.status}</span>
+      <div class="hp-main"><div class="hp-title">${esc(h.title)}</div>
+        <div class="hp-peek">${peek}</div></div>
+      ${conf == null ? `<span class="muted is-size-7">—</span>` : `
+        <div class="conf ${lvl}" title="confidence">
+          <div class="conf-track"><div class="conf-fill" style="width:${conf}%"></div></div>
+          <span class="conf-num">${conf}%</span></div>`}
+    </div>
+    <div class="hpanel-body">
+      <p class="hp-label">Rationale</p>
+      <p>${esc(h.rationale) || "<span class='muted'>none</span>"}</p>
+      <p class="hp-label mt-3">Evidence <span class="muted">(${ev.length})</span></p>
+      ${ev.length ? `<ul class="ev">${ev.map((e) => `<li class="mono">${esc(e)}</li>`).join("")}</ul>` : `<p class="muted">none recorded yet</p>`}
+      <p class="muted mt-3 mono" style="font-size:.7rem">${esc(h.id)}</p>
+    </div>
+  </div>`;
 }
 
 // ---- generic filtered + paginated table (findings / endpoints) ----
@@ -283,13 +414,33 @@ function kindFacets() {
   f.param = "kind"; return f;
 }
 
+// ---- chains: each attack chain is its own panel. The header states the impact;
+// click to expand the ordered steps and the hypotheses it links (no popups).
 async function renderChains(b) {
   const rows = await api(`/api/sessions/${cur.id}/chains`);
-  b.innerHTML = rows.length ? rows.map((c) => {
-    const steps = JSON.parse(c.steps_json || "[]");
-    return `<div class="box"><p><strong>Impact:</strong> ${esc(c.impact)}</p>
-      <ol class="mt-2">${steps.map((s) => `<li class="mono">${esc(s)}</li>`).join("")}</ol></div>`;
-  }).join("") : `<p class="muted">No chains yet.</p>`;
+  b.innerHTML = `<p class="muted mb-3">${rows.length
+    ? `${num(rows.length)} chain${rows.length > 1 ? "s" : ""} — click one to see how it's built.`
+    : "No chains yet. A chain appears when the agent strings findings into one path to impact."}</p>
+    <div id="ch-list">${rows.map(chainPanel).join("")}</div>`;
+  b.querySelectorAll(".hpanel-head").forEach((head) => (head.onclick = () => head.parentElement.classList.toggle("open")));
+}
+function chainPanel(c, i) {
+  const steps = JSON.parse(c.steps_json || "[]");
+  const links = JSON.parse(c.hypothesis_ids_json || "[]");
+  return `<div class="hpanel chain" data-id="${c.id}">
+    <div class="hpanel-head">
+      <span class="chev">▸</span>
+      <span class="tag is-danger is-light">chain ${i + 1}</span>
+      <div class="hp-main"><div class="hp-title">${esc(c.impact) || "chain"}</div>
+        <div class="hp-peek">${num(steps.length)} step${steps.length === 1 ? "" : "s"}${links.length ? ` · ${num(links.length)} hypothesis link${links.length === 1 ? "" : "s"}` : ""}</div></div>
+    </div>
+    <div class="hpanel-body">
+      <p class="hp-label">Steps</p>
+      ${steps.length ? `<ol class="steps">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : `<p class="muted">no steps recorded</p>`}
+      ${links.length ? `<p class="hp-label mt-3">Linked hypotheses</p>
+        <p class="mono" style="font-size:.72rem">${links.map(esc).join("<br>")}</p>` : ""}
+    </div>
+  </div>`;
 }
 
 async function renderActivity(b) {
@@ -322,13 +473,3 @@ async function renderActivity(b) {
 // ---------------- bits ----------------
 function statusTag(s) { return `<span class="tag st-${s}">${esc(s)}</span>`; }
 function severityTag(s) { return `<span class="tag sev-${s}">${esc(s)}</span>`; }
-function modal(title, html) {
-  const m = document.createElement("div");
-  m.className = "modal is-active";
-  m.innerHTML = `<div class="modal-background"></div><div class="modal-card">
-    <header class="modal-card-head"><p class="modal-card-title">${title}</p><button class="delete"></button></header>
-    <section class="modal-card-body">${html}</section></div>`;
-  const close = () => m.remove();
-  m.querySelector(".delete").onclick = close; m.querySelector(".modal-background").onclick = close;
-  document.body.appendChild(m);
-}

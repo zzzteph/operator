@@ -52,8 +52,14 @@ function migrate(d: Database) {
   CREATE TABLE IF NOT EXISTS hypotheses (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     title TEXT NOT NULL, rationale TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'proposed', evidence_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'proposed', confidence INTEGER, evidence_json TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS profiles (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
+    provider_id TEXT NOT NULL DEFAULT 'operator-llm', base_url TEXT NOT NULL DEFAULT '',
+    goal_kind TEXT NOT NULL DEFAULT 'bugbounty', budget_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -85,6 +91,8 @@ function migrate(d: Database) {
   CREATE INDEX IF NOT EXISTS idx_asset_session ON assets(session_id, kind);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_uniq ON assets(session_id, kind, value);
   `);
+  // migrate older DBs that predate the confidence column
+  try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
 }
 
 const now = () => Date.now();
@@ -128,21 +136,42 @@ export function listSessions(): SessionRow[] {
 }
 
 // ---- recorder writes (also callable by the MCP child) ----
-export function createHypothesis(sessionId: string, title: string, rationale = ""): string {
+export function createHypothesis(sessionId: string, title: string, rationale = "", confidence?: number): string {
   const id = uid("hyp");
-  open().query(`INSERT INTO hypotheses (id,session_id,title,rationale,status,created_at,updated_at)
-                VALUES (?,?,?,?,'proposed',?,?)`).run(id, sessionId, title, rationale, now(), now());
+  open().query(`INSERT INTO hypotheses (id,session_id,title,rationale,status,confidence,created_at,updated_at)
+                VALUES (?,?,?,?,'proposed',?,?,?)`)
+    .run(id, sessionId, title, rationale, confidence ?? null, now(), now());
   return id;
 }
-export function updateHypothesis(id: string, status?: HypothesisStatus, evidence?: string) {
+export function updateHypothesis(id: string, status?: HypothesisStatus, evidence?: string, confidence?: number) {
   const d = open();
   const row = d.query(`SELECT evidence_json FROM hypotheses WHERE id=?`).get(id) as { evidence_json: string } | null;
   if (!row) throw new Error(`no hypothesis ${id}`);
   const ev = JSON.parse(row.evidence_json) as string[];
   if (evidence) ev.push(evidence);
-  d.query(`UPDATE hypotheses SET status=COALESCE(?,status), evidence_json=?, updated_at=? WHERE id=?`)
-    .run(status ?? null, JSON.stringify(ev), now(), id);
+  d.query(`UPDATE hypotheses SET status=COALESCE(?,status), confidence=COALESCE(?,confidence), evidence_json=?, updated_at=? WHERE id=?`)
+    .run(status ?? null, confidence ?? null, JSON.stringify(ev), now(), id);
 }
+
+// ---- profiles: preconfigured model/gateway/budget, chosen when starting a session ----
+export interface ProfileRow {
+  id: string; name: string; model: string; provider_id: string; base_url: string;
+  goal_kind: string; budget_json: string; created_at: number;
+}
+export function listProfiles(): ProfileRow[] {
+  return open().query(`SELECT * FROM profiles ORDER BY name`).all() as ProfileRow[];
+}
+export function createProfile(p: {
+  name: string; model: string; providerID?: string; baseUrl: string; goalKind?: string; budget?: unknown;
+}): string {
+  const id = uid("prof");
+  open().query(`INSERT INTO profiles (id,name,model,provider_id,base_url,goal_kind,budget_json,created_at)
+                VALUES (?,?,?,?,?,?,?,?)`)
+    .run(id, p.name, p.model, p.providerID ?? "operator-llm", p.baseUrl, p.goalKind ?? "bugbounty",
+         JSON.stringify(p.budget ?? {}), now());
+  return id;
+}
+export function deleteProfile(id: string) { open().query(`DELETE FROM profiles WHERE id=?`).run(id); }
 export function recordFinding(f: {
   sessionId: string; hypothesisId?: string; severity: Severity; detail: string; request?: string; response?: string;
 }): string {

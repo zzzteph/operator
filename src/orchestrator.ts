@@ -42,7 +42,7 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[]): string {
     ``,
     `Record your work as you go with the operator_* tools — this is required, it is how your work is tracked:`,
     `  • operator_hypothesis_create before you start testing an idea; operator_hypothesis_update as you learn`,
-    `    (testing → confirmed/refuted), with evidence.`,
+    `    (testing → confirmed/refuted), with evidence and a confidence score (0-100).`,
     `  • operator_finding_record for anything you confirm, linked to its hypothesis.`,
     `  • operator_chain_record when several findings combine into a bigger impact.`,
     `  • operator_asset_record (batched) for endpoints/hosts/urls you discover.`,
