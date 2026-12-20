@@ -9,21 +9,20 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <nav class="navbar" role="navigation" id="nav">
-    <div class="navbar-brand">
-      <a class="navbar-item brand" href="#/">
-        <strong>operator</strong>
-        <span class="tag ml-2" id="version">—</span>
+  <div class="shell is-bare" id="shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#/">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">operator</span>
+        <span class="brand-ver" id="version"></span>
       </a>
-    </div>
-    <div class="navbar-end" id="nav-end">
-      <a class="navbar-item" href="#/profiles">Profiles</a>
-      <div class="navbar-item"><a class="button is-small is-link" href="#/new">New session</a></div>
-    </div>
-  </nav>
-
-  <main class="section pt-5" id="view"><!-- rendered by app.js --></main>
-
+      <nav class="side-nav" id="side-nav"></nav>
+      <div class="side-foot" id="side-foot"></div>
+    </aside>
+    <main class="main" id="main">
+      <div class="page" id="view"></div>
+    </main>
+  </div>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

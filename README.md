@@ -51,11 +51,18 @@ environment.) If an endpoint does not report a dollar cost, the session meter sh
    throwaway ones.
 4. **CTF or bug bounty,** then **Start.**
 
-From there the hypotheses fill in on their own — one list of panels, each with a status and a
-confidence meter. Click one to read its reasoning and evidence in place; nothing opens in a
-pop-up. Chains work the same way: a panel per chain that expands to show the steps to impact.
-The findings and endpoints tabs are tables you can search, filter and sort; the activity tab is
-the raw step log if you want it.
+From there the session page fills in by itself. The overview has the findings by severity, the
+worst ones at the top, how many hypotheses are proven or dropped, the attack paths, the scope, and
+a live feed of what the agent is doing. Each of those has its own tab:
+
+- **Findings** open in place to the request and response that prove them.
+- **Hypotheses** open to the reasoning, the evidence and any screenshots, sorted by confidence.
+- **Attack paths** read as numbered steps that end in the impact, with the hypotheses they rest on.
+- **Endpoints** is everything it found, searchable and paged.
+- **Evidence** collects the screenshots it took.
+- **Activity** is the step log; the full transcript downloads as JSONL.
+
+Nothing opens in a pop-up, and you change the scope right on the overview.
 
 ## Built to stay out of your way at scale
 
@@ -63,7 +70,7 @@ A real run turns up thousands of endpoints and findings. Every list is filtered,
 on the server, so the page stays quick whether a session has ten rows or ten thousand — the
 browser only ever holds one page. Narrow things with the search box and the filter chips, sort by
 confidence or severity, and page through. Long titles, URLs and evidence wrap or scroll inside
-their panel instead of breaking the layout.
+their box instead of breaking the layout.
 
 ## Profiles and extra tools
 

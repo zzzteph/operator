@@ -9,9 +9,10 @@ A web tool that runs an AI model as an autonomous, fully-authorized pentester. Y
 give it a **scope** (hosts), **context** (creds, test cards, logins, notes), and a
 **goal** ("treat this as a bug bounty / CTF"). The model decides everything else —
 what to probe, how to chain, how to optimise its actions — with a normal shell and a
-set of upstream scanners as its hands. You watch it work as a **list of hypothesis
-panels**: every attack idea is a panel with a status, a confidence score, its
-reasoning, the commands it ran, findings, screenshots, and the chains it built. You
+set of upstream scanners as its hands. You watch it work in one **session workspace**:
+every attack idea is a hypothesis with a status, a confidence score, its reasoning
+and evidence, next to the findings it proved, the screenshots it took, and the attack
+paths it built. You
 can stop it, run several sessions at once, and see what each one costs.
 
 That running record is the product. It is the agent's own working memory,
@@ -35,7 +36,7 @@ externalised so a human can read it live.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  operator  (this product — TypeScript / Bun)                 │
-│  • web UI (session config, hypothesis panels, cost, stop)    │
+│  • web UI (session config, workspace tabs, cost, stop)       │
 │  • orchestrator: drives the agent engine via its SDK         │
 │  • plugin: recorder tools + scope-gated tool wrappers        │
 │  • store: sessions, hypotheses, findings, chains, events     │
@@ -83,11 +84,11 @@ All exposed as **plugin tools** (`Plugin.define`, a server plugin adds tools).
 **Recorder tools — the record (the whole point):**
 | Tool | Effect |
 | --- | --- |
-| `hypothesis.create(title, rationale)` | new panel, status `proposed`, returns id |
+| `hypothesis.create(title, rationale)` | new hypothesis, status `proposed`, returns id |
 | `hypothesis.update(id, status, evidence, confidence)` | `proposed`→`testing`→`confirmed`/`refuted`/`abandoned`, with a 0–100 confidence |
 | `finding.record(hypothesis_id, severity, detail, request, response)` | confirmed-evidence record |
 | `chain.record(hypothesis_ids[], steps, impact)` | an attack chain across hypotheses |
-| `screenshot.attach(hypothesis_id, path, caption)` | Chromium screenshot → panel |
+| `screenshot.attach(hypothesis_id, path, caption)` | Chromium screenshot → Evidence tab + its hypothesis |
 | `note.write(text)` | freeform scratchpad, also its memory |
 
 The agent is told in its system prompt to externalise its thinking through these
@@ -208,27 +209,40 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
 ## 9. UI
 
 One forced dark theme (no half-following the OS), with every surface drawn from one
-palette so nothing comes out light-on-light.
+palette so nothing comes out light-on-light. An app shell: a sidebar (Sessions, New
+session, Profiles, the signed-in user) and one page beside it. On a phone the sidebar
+becomes a top bar and wide tables turn into stacked rows. Nothing uses a modal or a
+browser dialog: details expand in place, edits and confirmations happen inline.
 
 - **Login** — a single admin sign-in gates everything; the SPA shows it whenever the API
   answers 401.
-- **Sessions list** — each with status, live cost, Stop. Several at once.
-- **New session** — the config form: profile picker, title, goal, type, scope, context
-  (creds/logins), model endpoint, and optional extra MCP servers for the run.
+- **Sessions** — totals across all runs (running now, findings by severity, confirmed
+  hypotheses, spend), then one table: status, per-severity counts, confirmed/raised,
+  spend, created. Filter by status, search, sort any column.
+- **New session** — four short steps: model (profile, with an optional endpoint/model
+  override), target (title, type, goal, scope), context, extra MCP tools.
 - **Profiles** — saved provider + endpoint + key + model, each verified against the live
-  endpoint on save (shows key-set / verified); picked when you start a session.
-- **Session view** — the core screen:
-  - header: title, scope chips, the live `cost · tokens · steps` meter, Start/Stop.
-  - **Hypotheses** — one list of panels, each with a status and a confidence meter;
-    click to expand the rationale, the commands/tools it ran, and its evidence in
-    place (nothing opens in a pop-up). Searchable, status-filtered, sortable
-    (confidence by default), paged.
-  - **Findings / Endpoints** — tables you can search, filter and sort; server-paged.
-  - **Chains** — a panel per chain that expands to the steps-to-impact.
-  - **Activity** — the raw engine event stream, for when you want the detail.
+  endpoint on save (shows key set / verified); re-test or delete inline.
+- **Session workspace** — header with status, model, scope size, Start/Stop; a KPI row
+  (live spend and tokens, steps, findings, confirmed hypotheses, attack paths, endpoints);
+  then tabs:
+  - **Overview** — findings by severity (click a band to filter), top findings, the
+    hypothesis pipeline, attack paths, a live activity feed, scope (edited inline) and
+    the run configuration.
+  - **Findings** — server-paged table; a row expands to the detail, the linked
+    hypothesis, and the request/response evidence side by side.
+  - **Hypotheses** — one list, status-filtered, searchable, sortable (confidence by
+    default); a row expands to the rationale, the evidence lines and its screenshots.
+  - **Attack paths** — each chain as a numbered stepper that ends in the impact, with
+    the hypotheses it builds on named.
+  - **Endpoints** — the discovered surface, filtered by kind, server-paged.
+  - **Evidence** — the screenshots the agent attached; click to view full width.
+  - **Activity** — the event stream as readable lines, live, newest first; the full
+    transcript and a JSON export download from here.
 
-Long titles, URLs and evidence wrap or scroll inside their panel rather than breaking
-the layout, so a heavy run still reads cleanly.
+The live stream pushes a tick whenever status, spend, steps, counts or the latest event
+change; the open tab refetches only its own page. Long titles, URLs and evidence clamp,
+wrap or scroll inside their box rather than breaking the layout.
 
 ## 10. Container
 
@@ -242,7 +256,7 @@ manifest (amd64 + arm64), each architecture built on its own native runner.
 ## 11. UI vocabulary note
 
 An earlier draft grouped hypotheses into status columns (a kanban "board"). The
-shipped UI is a single sorted **list of panels** instead: it scales to thousands of
+shipped UI is a single sorted **list** instead: it scales to thousands of
 rows with server-side paging, sorts by confidence out of the box, and keeps a
 hypothesis and its evidence together in one place when you expand it. "Board" survives
 only as a loose word for the screen, not a column layout.
@@ -259,5 +273,5 @@ only as a loose word for the screen, not a column layout.
 - Vault: encrypt at rest, or rely on container isolation for the first cut?
 
 Resolved: **websearch off** (strictly on-scope); scope is user-declared,
-domain-granular, strict, and editable mid-session; the UI is a sorted panel list, not
+domain-granular, strict, and editable mid-session; hypotheses are one sorted list, not
 a kanban board; spend is shown live with no preset caps; the name is **operator**.

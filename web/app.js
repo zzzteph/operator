@@ -1,199 +1,387 @@
-// operator UI — vanilla, no build step. Every list is fetched one server-paginated
-// page at a time with a total count, so the DOM never holds more than ~50 rows and
-// the page stays quick whether a session has 10 endpoints or 10,000.
+// operator UI — vanilla, no build step.
+// Layout: a sidebar shell around one page. Every list is fetched one server-paginated
+// page at a time with a total count, so the DOM never holds more than ~50 rows and the
+// page stays quick whether a session has 10 endpoints or 10,000. Nothing opens a modal
+// or a browser dialog: details expand in place, edits happen inline.
 
-let authed = false;
+let authed = false, me = "admin", sse = null, cur = null;
+
+// ---------------- helpers ----------------
+const $ = (id) => document.getElementById(id);
+const view = $("view");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const val = (id) => ($(id)?.value ?? "").trim();
+const num = (n) => Number(n || 0).toLocaleString("en-US");
+const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const fmtCost = (u) => { const n = Number(u || 0); return "$" + (n === 0 ? "0.00" : n < 1 ? n.toFixed(4) : n.toFixed(2)); };
+const plural = (n, w, ws = w + "s") => `${num(n)} ${n === 1 ? w : ws}`;
+const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const stamp = (ts) => new Date(ts).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+function rel(ts) {
+  if (!ts) return "—";
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  if (s < 7 * 86400) return `${Math.round(s / 86400)}d ago`;
+  return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+const json = (method, body) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
   if (r.status === 401) { authed = false; showLogin(); throw new Error("auth required"); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 };
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const view = document.getElementById("view");
-const fmtCost = (u) => (u ? "$" + Number(u).toFixed(4) : "$0");
-const num = (n) => Number(n || 0).toLocaleString("en-US");
-const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const busy = (btn, on) => { if (btn) { btn.classList.toggle("is-busy", on); btn.disabled = on; } };
 
-api("/api/version").then((v) => (document.getElementById("version").textContent = v.version)).catch(() => {});
+const svg = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const I = {
+  sessions: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  cpu: svg('<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'),
+  logout: svg('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/>'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+  play: svg('<path d="M7 5v14l11-7z"/>'),
+  stop: svg('<rect x="6" y="6" width="12" height="12" rx="1.5"/>'),
+  download: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
+  target: svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.5"/>'),
+  route: svg('<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h7"/>'),
+  image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
+};
+
+// long feed lines are clamped; a click shows the whole line
+document.addEventListener("click", (e) => { const li = e.target.closest(".feed li.long"); if (li) li.classList.toggle("full"); });
+// a screenshot whose file is gone shows a plain placeholder instead of a broken image
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.closest(".shot, .thumbs")) return;
+  const ph = document.createElement("div"); ph.className = "img-missing"; ph.textContent = "Image file not found on the server";
+  img.replaceWith(ph);
+}, true);
+
+api("/api/version").then((v) => ($("version").textContent = "v" + v.version)).catch(() => {});
+
+// ---------------- shell ----------------
+function setShell(on) {
+  $("shell").classList.toggle("is-bare", !on);
+  if (!on) { $("side-nav").innerHTML = ""; $("side-foot").innerHTML = ""; return; }
+  $("side-nav").innerHTML = `
+    <div class="nav-h">Workspace</div>
+    <a href="#/" data-nav="sessions">${I.sessions}<span>Sessions</span><span class="count" id="nav-count"></span></a>
+    <a href="#/new" data-nav="new">${I.plus}<span>New session</span></a>
+    <div class="nav-h">Settings</div>
+    <a href="#/profiles" data-nav="profiles">${I.cpu}<span>Profiles</span></a>`;
+  $("side-foot").innerHTML = `
+    <span class="avatar" aria-hidden="true">${esc(me.slice(0, 1).toUpperCase())}</span>
+    <div class="who"><b>${esc(me)}</b><span>Signed in</span></div>
+    <button class="btn btn-ghost btn-sm" id="nav-logout" title="Log out" aria-label="Log out">${I.logout}</button>`;
+  $("nav-logout").onclick = async () => { try { await fetch("/api/logout", { method: "POST" }); } catch {} authed = false; showLogin(); };
+}
+function markNav(key) {
+  document.querySelectorAll("#side-nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === key));
+}
+function setNavCount(rows) {
+  const el = $("nav-count"); if (!el) return;
+  const live = rows.filter((s) => s.status === "running").length;
+  el.textContent = live ? `${live} live` : rows.length ? num(rows.length) : "";
+  el.classList.toggle("live", !!live);
+}
+function page(cls = "page") { view.className = cls; window.scrollTo(0, 0); }
 
 // ---------------- auth ----------------
-function setNav(on) {
-  const end = document.getElementById("nav-end");
-  if (!end) return;
-  end.innerHTML = on ? `
-    <a class="navbar-item" href="#/profiles">Profiles</a>
-    <div class="navbar-item"><a class="button is-small is-link" href="#/new">New session</a></div>
-    <div class="navbar-item"><a class="button is-small is-light" id="nav-logout">Log out</a></div>` : "";
-  const lo = document.getElementById("nav-logout");
-  if (lo) lo.onclick = async () => { try { await fetch("/api/logout", { method: "POST" }); } catch {} authed = false; showLogin(); };
-}
 function showLogin(msg) {
   if (sse) { sse.close(); sse = null; }
-  setNav(false);
+  setShell(false);
+  page("");
   view.innerHTML = `
-  <div class="form-page" style="max-width:380px;margin-top:7vh">
-    <h1 class="title is-4 has-text-centered">operator</h1>
-    <p class="muted has-text-centered mb-4">Sign in to continue.</p>
-    <div class="box">
-      <div class="field"><label class="label">User</label>
-        <input class="input" id="l-user" value="admin" autocomplete="username"></div>
-      <div class="field"><label class="label">Password</label>
-        <input class="input" id="l-pass" type="password" autocomplete="current-password" placeholder="••••••••"></div>
-      <button class="button is-link is-fullwidth mt-2" id="l-go">Sign in</button>
-      <p class="note-err mt-3 has-text-centered" id="l-err">${msg ? esc(msg) : ""}</p>
-    </div>
-  </div>`;
-  const submit = async () => {
-    const err = document.getElementById("l-err"); err.textContent = "";
+  <div class="login"><div class="login-box">
+    <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span> operator</div>
+    <form class="card" id="l-form" novalidate><div class="card-body">
+      <h1>Sign in</h1>
+      <p class="lead-in">Use the admin account set by <span class="mono">OPERATOR_USER</span> / <span class="mono">OPERATOR_PASSWORD</span>.</p>
+      <div class="field"><label class="label" for="l-user">Username</label>
+        <input class="input" id="l-user" value="admin" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
+      <div class="field"><label class="label" for="l-pass">Password</label>
+        <input class="input" id="l-pass" type="password" autocomplete="current-password"></div>
+      <button class="btn btn-primary btn-block" id="l-go" type="submit">Sign in</button>
+      <p class="note err mt-3" id="l-err" role="alert">${msg ? esc(msg) : ""}</p>
+    </div></form>
+  </div></div>`;
+  $("l-pass").focus();
+  $("l-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const err = $("l-err"), btn = $("l-go"); err.textContent = ""; busy(btn, true);
     try {
-      const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ user: val("l-user"), password: document.getElementById("l-pass").value }) });
-      if (!r.ok) { err.textContent = (await r.json().catch(() => ({}))).error || "login failed"; return; }
-      authed = true; setNav(true); location.hash = "#/"; route();
-    } catch (e) { err.textContent = e.message; }
+      const r = await fetch("/api/login", json("POST", { user: val("l-user"), password: $("l-pass").value }));
+      const b = await r.json().catch(() => ({}));
+      if (!r.ok) { err.textContent = b.error || "Sign-in failed"; busy(btn, false); $("l-pass").select(); return; }
+      authed = true; me = b.user || val("l-user"); setShell(true); route();
+    } catch (ex) { err.textContent = ex.message; busy(btn, false); }
   };
-  document.getElementById("l-go").onclick = submit;
-  document.getElementById("l-pass").onkeydown = (e) => { if (e.key === "Enter") submit(); };
 }
 
 // ---------------- router ----------------
 window.addEventListener("hashchange", () => { if (authed) route(); });
 window.addEventListener("DOMContentLoaded", boot);
 async function boot() {
-  try { await api("/api/me"); authed = true; setNav(true); route(); }
+  try { const r = await api("/api/me"); me = r.user || me; authed = true; setShell(true); route(); }
   catch { /* 401 already showed the login screen */ }
 }
 function route() {
+  if (sse) { sse.close(); sse = null; }
   const h = location.hash.slice(1) || "/";
-  if (h === "/" || h === "") return listSessions();
-  if (h === "/new") return newSession();
-  if (h === "/profiles") return profilesView();
+  const run = (p) => p.catch((e) => { if (authed) failPage(e); });
+  if (h === "/new") return run(newSession());
+  if (h === "/profiles") return run(profilesView());
   const m = h.match(/^\/s\/([^/?]+)/);
-  if (m) return sessionView(m[1]);
-  listSessions();
+  if (m) return run(sessionView(decodeURIComponent(m[1])));
+  return run(listSessions());
+}
+function failPage(e) {
+  page();
+  view.innerHTML = `<div class="banner err"><div class="msg"><b>Couldn't load this page.</b> ${esc(e.message)}</div></div>
+    <a class="btn" href="#/">Back to sessions</a>`;
 }
 
-// ---------------- sessions list ----------------
+// ---------------- sessions dashboard ----------------
+const SESSION_STATUSES = ["running", "configuring", "done", "stopped", "error", "killed"];
+const sevSum = (sev, keys = ["critical", "high", "medium", "low", "info"]) => keys.reduce((a, k) => a + (sev?.[k] || 0), 0);
+function sevCounts(sev) {
+  const cell = (cls, k) => {
+    const n = sev?.[k] || 0;
+    return `<span class="${n ? cls : "zero"}" title="${num(n)} ${k}">${n ? num(n) : "–"}</span>`;
+  };
+  return `<span class="sevcounts" aria-label="critical, high, medium, low">${cell("c", "critical")}${cell("h", "high")}${cell("m", "medium")}${cell("l", "low")}</span>`;
+}
+const statusPill = (s) => `<span class="pill st-${esc(s)}"><span class="dot"></span>${esc(s)}</span>`;
+const sevPill = (s) => `<span class="pill sq sev-${esc(s)}">${esc(s)}</span>`;
+const kindLabel = (k) => (k === "ctf" ? "CTF" : "Bug bounty");
+
 async function listSessions() {
+  markNav("sessions"); page();
   const rows = await api("/api/sessions");
+  setNavCount(rows);
+  const live = rows.filter((s) => s.status === "running").length;
+  const sev = {}; let spend = 0, tokens = 0, hyp = 0, confirmed = 0;
+  for (const s of rows) {
+    for (const [k, n] of Object.entries(s.summary?.sev || {})) sev[k] = (sev[k] || 0) + n;
+    spend += s.cost_usd || 0; tokens += (s.tokens_in || 0) + (s.tokens_out || 0);
+    hyp += s.summary?.hyp || 0; confirmed += s.summary?.confirmed || 0;
+  }
   view.innerHTML = `
-    <h1 class="title is-4">Sessions</h1>
-    ${rows.length ? "" : `<p class="muted">No sessions yet. <a href="#/new">Start one</a>.</p>`}
-    <div class="columns is-multiline">
-      ${rows.map((s) => `
-        <div class="column is-4">
-          <a class="box clickable" href="#/s/${s.id}">
-            <div class="is-flex is-justify-content-space-between">
-              <strong>${esc(s.title)}</strong>
-              ${statusTag(s.status)}
-            </div>
-            <p class="muted mt-1">${esc(s.goal_kind)} · <span class="cost">${fmtCost(s.cost_usd)}</span></p>
-            <p class="mono mt-1" style="font-size:.75rem">${esc(s.goal_text).slice(0, 90)}</p>
-          </a>
-        </div>`).join("")}
-    </div>`;
+    <header class="page-head">
+      <div class="lead"><h1 class="page-title">Sessions</h1>
+        <p class="page-sub">Each session is one engagement: a goal, a scope, and an agent working it.</p></div>
+      <div class="actions"><a class="btn btn-primary" href="#/new">${I.plus} New session</a></div>
+    </header>
+    ${rows.length ? `
+    <section class="kpis" aria-label="Totals">
+      <div class="kpi ${live ? "live" : ""}"><div class="kpi-label">Running now</div>
+        <div class="kpi-value">${num(live)}</div><div class="kpi-foot">of ${plural(rows.length, "session")}</div></div>
+      <div class="kpi"><div class="kpi-label">Findings</div>
+        <div class="kpi-value">${num(sevSum(sev))}</div><div class="kpi-foot">${sevCounts(sev)}</div></div>
+      <div class="kpi"><div class="kpi-label">Confirmed hypotheses</div>
+        <div class="kpi-value">${num(confirmed)}</div><div class="kpi-foot">of ${num(hyp)} raised</div></div>
+      <div class="kpi"><div class="kpi-label">Spend to date</div>
+        <div class="kpi-value">${fmtCost(spend)}</div><div class="kpi-foot">${num(tokens)} tokens</div></div>
+    </section>
+    <div class="toolbar">
+      <label class="search">${I.search}<input class="input" id="s-q" placeholder="Search sessions" aria-label="Search sessions"></label>
+      <div class="seg" id="s-seg" role="group" aria-label="Filter by status"></div>
+    </div>
+    <section class="card"><div class="tbl-wrap"><table class="tbl resp">
+      <thead id="s-head"></thead><tbody id="s-rows"></tbody></table></div></section>`
+    : emptyState(I.target, "No sessions yet",
+        "A session points the agent at a target. Give it a goal and a scope; it raises hypotheses, tests them, and records what it proves.",
+        `<a class="btn btn-primary" href="#/new">${I.plus} New session</a>`)}`;
+  if (!rows.length) return;
+
+  const st = { q: "", status: "", sort: "created", dir: "desc" };
+  const present = SESSION_STATUSES.filter((s) => rows.some((r) => r.status === s));
+  const cols = [
+    { k: "title", h: "Session", dir: "asc", v: (s) => s.title.toLowerCase() },
+    { k: "status", h: "Status", dir: "asc", v: (s) => SESSION_STATUSES.indexOf(s.status) },
+    { k: "findings", h: "Findings", dir: "desc", v: (s) => { const x = s.summary?.sev || {}; return (x.critical || 0) * 1e9 + (x.high || 0) * 1e6 + (x.medium || 0) * 1e3 + (x.low || 0); } },
+    { k: "hyp", h: "Confirmed", dir: "desc", v: (s) => s.summary?.confirmed || 0, right: true },
+    { k: "spend", h: "Spend", dir: "desc", v: (s) => s.cost_usd || 0, right: true },
+    { k: "created", h: "Created", dir: "desc", v: (s) => s.created_at, right: true },
+  ];
+  const paintSeg = () => {
+    const seg = [["", "All", rows.length], ...present.map((s) => [s, s[0].toUpperCase() + s.slice(1), rows.filter((r) => r.status === s).length])];
+    $("s-seg").innerHTML = seg.map(([v, label, n]) => `<button class="${st.status === v ? "on" : ""}" data-v="${v}">${label}<span class="n">${num(n)}</span></button>`).join("");
+    $("s-seg").querySelectorAll("button").forEach((b) => (b.onclick = () => { st.status = b.dataset.v; paintSeg(); paint(); }));
+  };
+  const paintHead = () => {
+    $("s-head").innerHTML = `<tr>${cols.map((c) => `<th class="sortable ${st.sort === c.k ? "sorted" : ""} ${c.right ? "right" : ""}" data-k="${c.k}">${c.h}<span class="arr">${st.sort === c.k ? (st.dir === "asc" ? "↑" : "↓") : "↕"}</span></th>`).join("")}</tr>`;
+    $("s-head").querySelectorAll("th").forEach((th) => (th.onclick = () => {
+      const c = cols.find((x) => x.k === th.dataset.k);
+      if (st.sort === c.k) st.dir = st.dir === "asc" ? "desc" : "asc"; else { st.sort = c.k; st.dir = c.dir; }
+      paintHead(); paint();
+    }));
+  };
+  const paint = () => {
+    const q = st.q.toLowerCase();
+    const col = cols.find((c) => c.k === st.sort);
+    const list = rows.filter((s) => (!st.status || s.status === st.status) && (!q || (s.title + " " + s.goal_text).toLowerCase().includes(q)))
+      .sort((a, b) => { const x = col.v(a), y = col.v(b); return (x < y ? -1 : x > y ? 1 : 0) * (st.dir === "asc" ? 1 : -1); });
+    $("s-rows").innerHTML = list.map((s) => `
+      <tr class="row" data-id="${esc(s.id)}" tabindex="0">
+        <td class="title-cell"><span class="clamp2" title="${esc(s.title)}">${esc(s.title)}</span>
+          <span class="sub break">${kindLabel(s.goal_kind)} · ${esc(s.goal_text.slice(0, 110))}</span></td>
+        <td>${statusPill(s.status)}</td>
+        <td>${sevCounts(s.summary?.sev)}</td>
+        <td class="right num" data-l="Confirmed">${num(s.summary?.confirmed)}<span class="muted"> / ${num(s.summary?.hyp)}</span></td>
+        <td class="right num" data-l="Spend">${fmtCost(s.cost_usd)}</td>
+        <td class="right nowrap muted" data-l="Created" title="${esc(stamp(s.created_at))}">${rel(s.created_at)}</td>
+      </tr>`).join("") || `<tr><td colspan="6" class="has-text-centered muted" style="padding:32px">No session matches.</td></tr>`;
+    $("s-rows").querySelectorAll("tr.row").forEach((tr) => {
+      tr.onclick = () => (location.hash = "#/s/" + encodeURIComponent(tr.dataset.id));
+      tr.onkeydown = (e) => { if (e.key === "Enter") tr.onclick(); };
+    });
+  };
+  $("s-q").oninput = debounce((e) => { st.q = e.target.value.trim(); paint(); }, 120);
+  paintSeg(); paintHead(); paint();
+}
+function emptyState(icon, title, text, action = "") {
+  return `<div class="card"><div class="empty"><div class="ico">${icon}</div><h3>${esc(title)}</h3><p>${text}</p>${action}</div></div>`;
 }
 
 // ---------------- new session ----------------
 async function newSession() {
+  markNav("new"); page("page narrow");
   const profiles = await api("/api/profiles").catch(() => []);
   view.innerHTML = `
-  <div class="form-page">
-  <h1 class="title is-4">New session</h1>
-  <div class="box">
-    <div class="field"><label class="label">Profile</label>
-      <div class="is-flex" style="gap:.5rem;align-items:center">
-        <div class="select is-fullwidth"><select id="f-profile">
-          <option value="">— choose a profile to prefill model & type —</option>
-          ${profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
-        </select></div>
-        <a class="button is-light" href="#/profiles">Manage</a>
+  <header class="page-head"><div class="lead">
+    <div class="crumbs"><a href="#/">Sessions</a><span>/</span><span>New</span></div>
+    <h1 class="page-title">New session</h1>
+    <p class="page-sub">Pick a model, point it at a target, and hand over anything it should know.</p>
+  </div></header>
+
+  <div class="stack">
+  <section class="card step-card">
+    <div class="card-head"><span class="step-no">1</span><h2 class="card-title">Model</h2></div>
+    <div class="card-body">
+      ${profiles.length ? "" : `<div class="banner info"><div class="msg"><b>No model profiles yet.</b> A profile holds the endpoint, API key and model, checked against the live endpoint. <a href="#/profiles">Create one</a>, or fill in the endpoint below and rely on <span class="mono">OPERATOR_PROVIDER_KEY</span>.</div></div>`}
+      <div class="field"><label class="label" for="f-profile">Profile</label>
+        <div class="is-flex" style="gap:8px">
+          <div class="select is-fullwidth"><select id="f-profile">
+            <option value="">${profiles.length ? "Choose a profile…" : "No profiles"}</option>
+            ${profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}
+          </select></div>
+          <a class="btn" href="#/profiles">Manage</a>
+        </div>
+        <p class="help" id="f-prof-sum">The profile brings the endpoint, model, tools and key. The key never reaches the browser.</p>
       </div>
-      <p class="help">${profiles.length ? "Pick a profile and the fields below fill in. You can still tweak them." : "No profiles yet — <a href='#/profiles'>set one up</a> so next time you just pick it."}</p>
+      <details id="f-override" ${profiles.length ? "" : "open"}>
+        <summary>Override endpoint or model</summary>
+        <div class="field-row mt-3">
+          <div class="field"><label class="label" for="f-base">Endpoint</label>
+            <input class="input mono" id="f-base" placeholder="https://api.deepseek.com/v1"></div>
+          <div class="field"><label class="label" for="f-model">Model</label>
+            <input class="input mono" id="f-model" placeholder="deepseek-chat"></div>
+        </div>
+      </details>
     </div>
-    <hr>
-    <div class="field"><label class="label">Title</label>
-      <input class="input" id="f-title" placeholder="acme bug bounty"></div>
-    <div class="field"><label class="label">Goal</label>
-      <textarea class="textarea" id="f-goal" rows="2" placeholder="Find and chain vulns on the in-scope apps."></textarea></div>
-    <div class="field is-grouped">
-      <div class="control"><label class="label">Type</label>
-        <div class="select"><select id="f-kind"><option value="bugbounty">bug bounty</option><option value="ctf">CTF</option></select></div></div>
+  </section>
+
+  <section class="card step-card">
+    <div class="card-head"><span class="step-no">2</span><h2 class="card-title">Target</h2></div>
+    <div class="card-body">
+      <div class="field-row">
+        <div class="field"><label class="label" for="f-title">Title</label>
+          <input class="input" id="f-title" placeholder="acme bug bounty"></div>
+        <div class="field"><label class="label" for="f-kind">Type</label>
+          <div class="select is-fullwidth"><select id="f-kind"><option value="bugbounty">Bug bounty</option><option value="ctf">CTF</option></select></div></div>
+      </div>
+      <div class="field"><label class="label" for="f-goal">Goal</label>
+        <textarea class="textarea" id="f-goal" rows="2" placeholder="Find and chain vulnerabilities in the in-scope apps."></textarea></div>
+      <div class="field"><label class="label" for="f-scope">Scope <span class="opt">— one per line; a domain covers all its subdomains</span></label>
+        <textarea class="textarea mono" id="f-scope" rows="4" placeholder="example.com&#10;api.example.com&#10;10.0.0.0/24"></textarea>
+        <p class="help">The agent treats scope as a hard rule and won't touch anything outside it.</p></div>
     </div>
-    <div class="field"><label class="label">Scope <span class="muted">(one per line — a domain covers all its subdomains)</span></label>
-      <textarea class="textarea mono" id="f-scope" rows="4" placeholder="example.com&#10;api.example.com&#10;10.0.0.0/24"></textarea></div>
-    <div class="field"><label class="label">Context <span class="muted">(optional — creds, test cards, logins, notes the agent may use)</span></label>
-      <textarea class="textarea" id="f-context" rows="3" placeholder="alice@example.com / Passw0rd!  (standard user)&#10;test card 4111 1111 1111 1111"></textarea></div>
-    <hr>
-    <p class="label">Model <span class="muted">(prefilled from the profile — override if you like)</span></p>
-    <div class="field is-grouped">
-      <div class="control is-expanded"><input class="input" id="f-base" placeholder="https://api.deepseek.com/v1"></div>
-      <div class="control is-expanded"><input class="input mono" id="f-model" placeholder="deepseek-chat"></div>
+  </section>
+
+  <section class="card step-card">
+    <div class="card-head"><span class="step-no">3</span><h2 class="card-title">Context <span class="n">optional</span></h2></div>
+    <div class="card-body">
+      <div class="field"><label class="label" for="f-context">Notes for the agent</label>
+        <textarea class="textarea" id="f-context" rows="4" placeholder="Test accounts, roles, known endpoints, what to avoid…"></textarea>
+        <p class="help">Sent to the agent at the start of the run. Up to 20,000 characters.</p></div>
     </div>
-    <p class="help">The key comes from the chosen profile. With no profile, operator falls back to <span class="mono">OPERATOR_PROVIDER_KEY</span>. Keys are never shown in the browser.</p>
-    <hr>
-    <p class="label">Extra MCP servers <span class="muted">(optional — give the agent more tools for this run)</span></p>
-    <div id="f-mcp" class="mcp-editor"></div>
-    <p class="help">local runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); remote is an MCP URL. The recorder is always attached.</p>
-    <div class="field mt-4"><button class="button is-link" id="f-go">Create</button>
-      <a class="button is-light" href="#/">Cancel</a>
-      <span class="note-err ml-2" id="f-err"></span></div>
+  </section>
+
+  <section class="card step-card">
+    <div class="card-head"><span class="step-no">4</span><h2 class="card-title">Tools <span class="n">optional</span></h2></div>
+    <div class="card-body">
+      <div id="f-mcp"></div>
+      <p class="help mt-2">Extra MCP servers for this run. <b>local</b> runs a command (e.g. <span class="mono">bunx my-mcp-server</span>); <b>remote</b> is a URL. The recorder is always attached.</p>
+    </div>
+  </section>
   </div>
+
+  <div class="form-actions">
+    <p class="note err" id="f-err" role="alert"></p>
+    <a class="btn btn-ghost" href="#/">Cancel</a>
+    <button class="btn btn-primary" id="f-go">Create session</button>
   </div>`;
   const mcp = mcpEditor("f-mcp");
-  document.getElementById("f-profile").onchange = (e) => {
-    const p = profiles.find((x) => x.id === e.target.value);
-    if (!p) return;
-    document.getElementById("f-base").value = p.base_url || "";
-    document.getElementById("f-model").value = p.model || "";
-    document.getElementById("f-kind").value = p.goal_kind || "bugbounty";
+  const pick = () => {
+    const p = profiles.find((x) => x.id === $("f-profile").value);
+    const sum = $("f-prof-sum");
+    if (!p) { sum.textContent = "The profile brings the endpoint, model, tools and key. The key never reaches the browser."; return; }
+    $("f-base").value = p.base_url || "";
+    $("f-model").value = p.model || "";
     mcp.set(JSON.parse(p.mcp_json || "[]"));
+    sum.innerHTML = `<span class="mono">${esc(p.model || "no model")}</span> · <span class="mono">${esc(p.base_url || "no endpoint")}</span> · `
+      + (p.has_key ? "key set" : `<span style="color:var(--c-med)">no key</span>`) + " · "
+      + (p.verified_at ? `<span style="color:var(--c-ok)">verified ${rel(p.verified_at)}</span>` : `<span style="color:var(--c-med)">not verified</span>`);
   };
-  document.getElementById("f-go").onclick = async () => {
+  $("f-profile").onchange = pick;
+  if (profiles.length === 1) { $("f-profile").value = profiles[0].id; pick(); }
+  $("f-go").onclick = async () => {
+    const err = $("f-err"); err.textContent = "";
+    const scope = val("f-scope").split("\n").map((x) => x.trim()).filter(Boolean);
+    const miss = [!val("f-title") && "a title", !val("f-goal") && "a goal", !scope.length && "at least one scope entry"].filter(Boolean);
+    if (miss.length) { err.textContent = "Add " + miss.join(", ") + "."; return; }
+    const btn = $("f-go"); busy(btn, true);
     try {
-      const body = {
-        title: val("f-title"), goalText: val("f-goal"), goalKind: val("f-kind"),
-        scope: val("f-scope").split("\n").map((x) => x.trim()).filter(Boolean),
-        profileId: val("f-profile") || undefined,
-        context: document.getElementById("f-context").value,
-        baseUrl: val("f-base"), model: val("f-model"),
-        mcp: mcp.get(),
-      };
-      const { id } = await api("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      location.hash = "/s/" + id;
-    } catch (e) { document.getElementById("f-err").textContent = e.message; }
+      const { id } = await api("/api/sessions", json("POST", {
+        title: val("f-title"), goalText: val("f-goal"), goalKind: val("f-kind"), scope,
+        profileId: val("f-profile") || undefined, context: $("f-context").value,
+        baseUrl: val("f-base"), model: val("f-model"), mcp: mcp.get(),
+      }));
+      location.hash = "#/s/" + encodeURIComponent(id);
+    } catch (e) { err.textContent = e.message; busy(btn, false); }
   };
 }
-const val = (id) => document.getElementById(id).value.trim();
 
 // A small repeatable editor for custom MCP servers, shared by New session and
 // Profiles. Each row is a name, a type (local command / remote url) and one value;
 // .get() returns the structured array the API expects, .set() loads one in.
 function mcpEditor(mountId) {
-  const mount = document.getElementById(mountId);
+  const mount = $(mountId);
   mount.innerHTML = `<div class="mcp-rows"></div>
-    <button type="button" class="button is-small is-light" id="${mountId}-add">+ add MCP server</button>`;
+    <button type="button" class="btn btn-sm" id="${mountId}-add">${I.plus} Add MCP server</button>`;
   const rowsEl = mount.querySelector(".mcp-rows");
+  const ph = (t) => (t === "remote" ? "https://mcp.example.com/sse" : "bunx my-mcp-server --flag");
   const addRow = (m = {}) => {
     const remote = m.type === "remote";
     const row = document.createElement("div");
     row.className = "mcp-row";
     row.innerHTML = `
-      <input class="input is-small mcp-name" placeholder="name" value="${esc(m.name || "")}">
-      <div class="select is-small"><select class="mcp-type">
+      <input class="input is-small mcp-name" placeholder="name" aria-label="MCP server name" value="${esc(m.name || "")}">
+      <div class="select is-small"><select class="mcp-type" aria-label="MCP server type">
         <option value="local" ${remote ? "" : "selected"}>local · command</option>
         <option value="remote" ${remote ? "selected" : ""}>remote · url</option>
       </select></div>
-      <input class="input is-small mono mcp-val" value="${esc(remote ? (m.url || "") : (m.command || []).join(" "))}"
-        placeholder="${remote ? "https://mcp.example.com/sse" : "bunx my-mcp-server --flag"}">
-      <button type="button" class="button is-small mcp-del" title="remove">✕</button>`;
+      <input class="input is-small mono mcp-val" aria-label="MCP command or URL" value="${esc(remote ? (m.url || "") : [].concat(m.command || []).join(" "))}" placeholder="${ph(remote ? "remote" : "local")}">
+      <button type="button" class="btn btn-ghost btn-sm mcp-del" aria-label="Remove this server" title="Remove">✕</button>`;
     row.querySelector(".mcp-del").onclick = () => row.remove();
-    row.querySelector(".mcp-type").onchange = (e) =>
-      (row.querySelector(".mcp-val").placeholder = e.target.value === "remote" ? "https://mcp.example.com/sse" : "bunx my-mcp-server --flag");
+    row.querySelector(".mcp-type").onchange = (e) => (row.querySelector(".mcp-val").placeholder = ph(e.target.value));
     rowsEl.appendChild(row);
   };
-  document.getElementById(`${mountId}-add`).onclick = () => addRow();
+  $(`${mountId}-add`).onclick = () => addRow();
   return {
     set(list) { rowsEl.innerHTML = ""; (list || []).forEach(addRow); },
     get() {
@@ -219,446 +407,703 @@ const PROVIDERS = [
   { id: "glm",      label: "GLM · Zhipu",                base: "https://open.bigmodel.cn/api/paas/v4",              model: "glm-4" },
   { id: "kimi",     label: "Kimi · Moonshot",            base: "https://api.moonshot.cn/v1",                        model: "moonshot-v1-8k" },
 ];
+const providerLabel = (id) => PROVIDERS.find((p) => p.id === id)?.label || id || "custom";
+
 async function profilesView() {
-  const rows = await api("/api/profiles").catch(() => []);
+  markNav("profiles"); page();
   view.innerHTML = `
-  <div class="is-flex is-justify-content-space-between is-align-items-center">
-    <h1 class="title is-4 mb-0">Profiles</h1><a href="#/new" class="muted">new session →</a>
-  </div>
-  <p class="muted mt-1 mb-4">A profile is a provider endpoint, an API key and a model, saved once and verified against the live endpoint. Pick it when you start a session — it fills in the model and brings its key, which never leaves the server.</p>
-  <div class="columns">
-    <div class="column is-6"><div id="prof-list"></div></div>
-    <div class="column is-6">
-      <div class="box">
-        <p class="label">New profile</p>
-        <div class="field"><label class="label is-small">Name</label>
+  <header class="page-head"><div class="lead">
+    <h1 class="page-title">Model profiles</h1>
+    <p class="page-sub">An endpoint, an API key and a model, saved once and checked against the live endpoint. Pick one when you start a session.</p>
+  </div></header>
+  <div class="grid-2">
+    <section class="card"><div class="card-head"><h2 class="card-title">Saved profiles <span class="n" id="prof-n"></span></h2></div>
+      <div class="list" id="prof-list"></div></section>
+    <section class="card"><div class="card-head"><h2 class="card-title">New profile</h2></div>
+      <div class="card-body">
+        <div class="field"><label class="label" for="p-name">Name</label>
           <input class="input" id="p-name" placeholder="DeepSeek · cheap"></div>
-        <div class="field"><label class="label is-small">Type</label>
+        <div class="field"><label class="label" for="p-type">Provider</label>
           <div class="select is-fullwidth"><select id="p-type">
             ${PROVIDERS.map((pv) => `<option value="${pv.id}">${esc(pv.label)}</option>`).join("")}
           </select></div></div>
-        <div class="field"><label class="label is-small">URL <span class="muted">(OpenAI-compatible base)</span></label>
+        <div class="field"><label class="label" for="p-base">Endpoint URL <span class="opt">— OpenAI-compatible base</span></label>
           <input class="input mono" id="p-base" placeholder="https://api.deepseek.com/v1"></div>
-        <div class="field"><label class="label is-small">API key</label>
-          <input class="input mono" id="p-key" type="password" placeholder="sk-…" autocomplete="off"></div>
-        <div class="field"><label class="label is-small">Model</label>
+        <div class="field"><label class="label" for="p-key">API key</label>
+          <input class="input mono" id="p-key" type="password" placeholder="sk-…" autocomplete="off">
+          <p class="help">Stored on the server only. Saving checks it against the endpoint first.</p></div>
+        <div class="field"><label class="label" for="p-model">Model</label>
           <input class="input mono" id="p-model" placeholder="deepseek-chat"></div>
-        <p class="label is-small mt-2">MCP servers <span class="muted">(optional)</span></p>
-        <div id="p-mcp" class="mcp-editor"></div>
-        <div class="field is-grouped mt-3">
-          <p class="control"><button class="button is-light is-small" id="p-test">Test connection</button></p>
-          <p class="control"><button class="button is-link is-small" id="p-save">Verify &amp; save</button></p>
+        <div class="field"><span class="label">MCP servers <span class="opt">— optional</span></span>
+          <div id="p-mcp"></div></div>
+        <div class="form-actions">
+          <p class="note busy" id="p-note" role="status"></p>
+          <button class="btn" id="p-test">Test connection</button>
+          <button class="btn btn-primary" id="p-save">Verify &amp; save</button>
         </div>
-        <p class="note-busy" id="p-note"></p>
-      </div>
-    </div>
+      </div></section>
   </div>`;
-  const list = document.getElementById("prof-list");
   const mcp = mcpEditor("p-mcp");
-  const note = document.getElementById("p-note");
-  const typeSel = document.getElementById("p-type");
-  const setNote = (cls, msg) => { note.className = cls; note.textContent = msg; };
-  typeSel.onchange = () => {
-    const pv = PROVIDERS.find((x) => x.id === typeSel.value); if (!pv) return;
-    document.getElementById("p-base").value = pv.base;
-    document.getElementById("p-model").value = pv.model;
+  const note = $("p-note");
+  const setNote = (cls, msg) => { note.className = "note " + cls; note.textContent = msg; };
+  $("p-type").onchange = () => {
+    const pv = PROVIDERS.find((x) => x.id === $("p-type").value); if (!pv) return;
+    $("p-base").value = pv.base; $("p-model").value = pv.model;
   };
   const paint = (rows) => {
+    $("prof-n").textContent = rows.length ? num(rows.length) : "";
+    const list = $("prof-list");
     list.innerHTML = rows.length ? rows.map((p) => {
       const servers = JSON.parse(p.mcp_json || "[]");
-      const bits = [esc(p.provider_type || "custom"), esc(p.model) || "<span class='muted'>no model</span>"];
-      if (servers.length) bits.push(`${servers.length} MCP`);
-      const badges = `${p.has_key ? `<span class="tag st-proposed">key set</span>` : `<span class="tag st-abandoned">no key</span>`} `
-        + `${p.verified_at ? `<span class="tag st-confirmed">✓ verified</span>` : `<span class="tag st-testing">unverified</span>`}`;
-      return `<div class="hpanel"><div class="hpanel-head" style="cursor:default">
-        <div class="hp-main"><div class="hp-title">${esc(p.name)}</div>
-          <div class="hp-peek">${bits.join(" · ")}</div>
-          <div class="hp-peek mono">${esc(p.base_url) || "<span class='muted'>no endpoint</span>"}</div>
-          <div class="mt-2">${badges}</div></div>
-        <div class="is-flex" style="gap:.35rem">
-          <button class="button is-small is-light retest" data-id="${p.id}" data-base="${esc(p.base_url)}" data-model="${esc(p.model)}" title="re-test with the stored key"${p.has_key ? "" : " disabled"}>Test</button>
-          <button class="button is-small is-light del" data-id="${p.id}">Delete</button></div>
-        </div></div>`;
-    }).join("") : `<p class="muted">No profiles yet.</p>`;
-    list.querySelectorAll(".del").forEach((btn) => (btn.onclick = async () => {
-      await api(`/api/profiles/${btn.dataset.id}`, { method: "DELETE" });
-      paint(await api("/api/profiles"));
-    }));
-    list.querySelectorAll(".retest").forEach((btn) => (btn.onclick = async () => {
-      btn.classList.add("is-loading"); setNote("note-busy", "testing stored key…");
-      try {
-        const r = await api("/api/profiles/verify", { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ profileId: btn.dataset.id, baseUrl: btn.dataset.base, model: btn.dataset.model }) });
-        setNote(r.ok ? "note-ok" : "note-err", r.ok ? `works — ${r.detail || "reached the model"}` : `failed — ${r.error}`);
-      } catch (e) { setNote("note-err", e.message); }
-      btn.classList.remove("is-loading");
-    }));
+      return `<div class="item" data-id="${esc(p.id)}"><div class="card-body">
+        <div class="is-flex is-justify-content-space-between" style="gap:12px;align-items:flex-start;flex-wrap:wrap">
+          <div style="min-width:0;flex:1 1 220px">
+            <div class="item-title">${esc(p.name)}</div>
+            <div class="item-peek">${esc(providerLabel(p.provider_type))} · <span class="mono">${esc(p.model) || "no model"}</span>${servers.length ? ` · ${plural(servers.length, "MCP server")}` : ""}</div>
+            <div class="item-peek mono">${esc(p.base_url) || "no endpoint"}</div>
+            <div class="pills mt-2">
+              ${p.has_key ? `<span class="pill">key set</span>` : `<span class="pill st-stopped">no key</span>`}
+              ${p.verified_at ? `<span class="pill ok" title="${esc(stamp(p.verified_at))}">verified ${rel(p.verified_at)}</span>` : `<span class="pill st-stopped">not verified</span>`}
+            </div>
+          </div>
+          <div class="actions" style="flex:none">
+            <button class="btn btn-sm retest" ${p.has_key ? "" : "disabled title='No stored key to test'"}>Test</button>
+            <button class="btn btn-sm btn-ghost del">Delete</button>
+          </div>
+        </div>
+        <p class="note mt-2 row-note" role="status"></p>
+      </div></div>`;
+    }).join("") : `<div class="empty"><div class="ico">${I.cpu}</div><h3>No profiles yet</h3><p>Add your first model with the form. DeepSeek, Qwen, GLM and Kimi are prefilled; any OpenAI-compatible endpoint works.</p></div>`;
+    list.querySelectorAll(".item").forEach((item) => {
+      const p = rows.find((r) => r.id === item.dataset.id);
+      const rn = item.querySelector(".row-note");
+      const rowNote = (cls, msg) => { rn.className = "note mt-2 row-note " + cls; rn.textContent = msg; };
+      item.querySelector(".retest").onclick = async (e) => {
+        const btn = e.currentTarget;
+        busy(btn, true); rowNote("busy", "Testing the stored key…");
+        try {
+          const r = await api("/api/profiles/verify", json("POST", { profileId: p.id, baseUrl: p.base_url, model: p.model }));
+          rowNote(r.ok ? "ok" : "err", r.ok ? `Works — ${r.detail || "the model answered"}` : `Failed — ${r.error}`);
+        } catch (ex) { rowNote("err", ex.message); }
+        busy(btn, false);
+      };
+      // delete asks for confirmation inline: the buttons turn into Delete profile / Keep
+      item.querySelector(".del").onclick = (e) => {
+        const box = e.currentTarget.parentElement;
+        box.innerHTML = `<button class="btn btn-sm btn-danger confirm">Delete profile</button><button class="btn btn-sm btn-ghost keep">Keep</button>`;
+        box.querySelector(".keep").onclick = () => paint(rows);
+        box.querySelector(".confirm").onclick = async (ev) => {
+          const btn = ev.currentTarget; busy(btn, true);
+          try { await api(`/api/profiles/${encodeURIComponent(p.id)}`, { method: "DELETE" }); paint(await api("/api/profiles")); }
+          catch (ex) { rowNote("err", ex.message); busy(btn, false); }
+        };
+      };
+    });
   };
-  paint(rows);
+  paint(await api("/api/profiles").catch(() => []));
 
   const formVals = () => ({
-    name: val("p-name"), providerType: typeSel.value, baseUrl: val("p-base"),
-    apiKey: document.getElementById("p-key").value.trim(), model: val("p-model"), mcp: mcp.get(),
+    name: val("p-name"), providerType: $("p-type").value, baseUrl: val("p-base"),
+    apiKey: $("p-key").value.trim(), model: val("p-model"), mcp: mcp.get(),
   });
-  document.getElementById("p-test").onclick = async () => {
-    const v = formVals(); const btn = document.getElementById("p-test");
-    btn.classList.add("is-loading"); setNote("note-busy", "testing…");
+  $("p-test").onclick = async () => {
+    const v = formVals(), btn = $("p-test");
+    if (!v.baseUrl || !v.apiKey) return setNote("err", "Fill in the endpoint URL and API key to test.");
+    busy(btn, true); setNote("busy", "Testing…");
     try {
-      const r = await api("/api/profiles/verify", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ baseUrl: v.baseUrl, apiKey: v.apiKey, model: v.model }) });
-      setNote(r.ok ? "note-ok" : "note-err", r.ok ? `works — ${r.detail || "reached the model"}` : `failed — ${r.error}`);
-    } catch (e) { setNote("note-err", e.message); }
-    btn.classList.remove("is-loading");
+      const r = await api("/api/profiles/verify", json("POST", { baseUrl: v.baseUrl, apiKey: v.apiKey, model: v.model }));
+      setNote(r.ok ? "ok" : "err", r.ok ? `Works — ${r.detail || "the model answered"}` : `Failed — ${r.error}`);
+    } catch (e) { setNote("err", e.message); }
+    busy(btn, false);
   };
-  document.getElementById("p-save").onclick = async () => {
-    const v = formVals(); const btn = document.getElementById("p-save");
-    if (!v.name) return setNote("note-err", "name is required");
-    btn.classList.add("is-loading"); setNote("note-busy", v.apiKey ? "verifying & saving…" : "saving…");
+  $("p-save").onclick = async () => {
+    const v = formVals(), btn = $("p-save");
+    if (!v.name) return setNote("err", "Give the profile a name.");
+    busy(btn, true); setNote("busy", v.apiKey ? "Verifying and saving…" : "Saving…");
     try {
-      await api("/api/profiles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(v) });
-      ["p-name", "p-base", "p-key", "p-model"].forEach((id) => (document.getElementById(id).value = ""));
-      typeSel.value = "custom"; mcp.set([]);
-      setNote("note-ok", "saved" + (v.apiKey ? " & verified" : ""));
+      await api("/api/profiles", json("POST", v));
+      ["p-name", "p-base", "p-key", "p-model"].forEach((id) => ($(id).value = ""));
+      $("p-type").value = "custom"; mcp.set([]);
+      setNote("ok", v.apiKey ? "Saved and verified." : "Saved. Add a key to verify it.");
       paint(await api("/api/profiles"));
-    } catch (e) { setNote("note-err", e.message); }
-    btn.classList.remove("is-loading");
+    } catch (e) { setNote("err", e.message); }
+    busy(btn, false);
   };
 }
 
-// ---------------- session view ----------------
-let sse = null, cur = null;
-async function sessionView(id) {
-  if (sse) { sse.close(); sse = null; }
-  const tab = new URLSearchParams(location.hash.split("?")[1] || "").get("tab") || "hypotheses";
-  const { session, counts } = await api(`/api/sessions/${id}`);
-  cur = { id, session, counts, tab };
-  view.innerHTML = `
-    <div class="session-head py-3 mb-4">
-      <div class="is-flex is-justify-content-space-between is-align-items-center">
-        <div>
-          <a href="#/" class="muted">← sessions</a>
-          <h1 class="title is-4 mb-1">${esc(session.title)} ${statusTag(session.status)}</h1>
-          <div id="scope-chips"></div>
-        </div>
-        <div class="has-text-right">
-          <div class="cost"><strong>${fmtCost(session.cost_usd)}</strong>
-            <span class="muted">· ${num(session.tokens_in + session.tokens_out)} tok · ${num(session.steps)} steps</span></div>
-          <div class="mt-2" id="run-btns"></div>
-        </div>
-      </div>
-      <div class="tabs is-boxed mb-0 mt-3"><ul id="tabs"></ul></div>
-    </div>
-    <div id="tab-body"></div>`;
-  renderScope();
-  renderRunBtns();
-  renderTabs();
-  renderTab();
-  sse = new EventSource(`/api/sessions/${id}/stream`);
-  sse.onmessage = (ev) => {
-    const d = JSON.parse(ev.data);
-    cur.session = d.session; cur.counts = d.counts;
-    const costEl = view.querySelector(".cost");
-    if (costEl) costEl.innerHTML = `<strong>${fmtCost(d.session.cost_usd)}</strong> <span class="muted">· ${num(d.session.tokens_in + d.session.tokens_out)} tok · ${num(d.session.steps)} steps</span>`;
-    renderTabs(); renderRunBtns();
-    if (cur.tab === "hypotheses" || cur.tab === "activity") liveRefresh();
-  };
-}
-
-function tabsDef() {
-  const c = cur.counts;
-  return [
-    ["hypotheses", `Hypotheses (${num(c.hypotheses)})`],
-    ["findings", `Findings (${num(c.findings)})`],
-    ["endpoints", `Endpoints (${num(c.assets)})`],
-    ["chains", `Chains (${num(c.chains)})`],
-    ["activity", "Activity"],
-  ];
-}
-function renderTabs() {
-  const ul = document.getElementById("tabs"); if (!ul) return;
-  ul.innerHTML = tabsDef().map(([k, label]) =>
-    `<li class="${cur.tab === k ? "is-active" : ""}"><a data-tab="${k}">${label}</a></li>`).join("");
-  ul.querySelectorAll("a").forEach((a) => (a.onclick = () => { cur.tab = a.dataset.tab; location.hash = `/s/${cur.id}?tab=${cur.tab}`; renderTabs(); renderTab(); }));
-}
-function renderRunBtns() {
-  const el = document.getElementById("run-btns"); if (!el) return;
-  const running = cur.session.status === "running";
-  el.innerHTML = running
-    ? `<button class="button is-small is-danger" id="b-stop">Stop</button>`
-    : `<button class="button is-small is-link" id="b-start">Start</button>
-       <button class="button is-small is-light" id="b-demo" title="load demo data to test the UI at scale">Demo data</button>`;
-  const stop = document.getElementById("b-stop"); if (stop) stop.onclick = () => api(`/api/sessions/${cur.id}/stop`, { method: "POST" });
-  const start = document.getElementById("b-start"); if (start) start.onclick = async () => {
-    try { await api(`/api/sessions/${cur.id}/start`, { method: "POST" }); } catch (e) { alert(e.message); }
-  };
-  const demo = document.getElementById("b-demo"); if (demo) demo.onclick = async () => {
-    const n = +prompt("How many demo endpoints? (tests scale)", "10000") || 0;
-    if (!n) return; demo.classList.add("is-loading");
-    await api(`/api/sessions/${cur.id}/demo`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ n }) });
-    demo.classList.remove("is-loading"); sessionView(cur.id);
-  };
-}
-function renderScope() {
-  const el = document.getElementById("scope-chips"); if (!el) return;
-  const scope = JSON.parse(cur.session.scope_json || "[]");
-  let mcp = [];
-  try { mcp = JSON.parse(cur.session.config_json || "{}").mcp || []; } catch {}
-  el.innerHTML = scope.map((e) => `<span class="tag scope-chip" title="${esc(e.value)}">${esc(e.value)}</span>`).join(" ")
-    + ` <a class="tag edit-chip clickable" id="edit-scope">edit</a>`
-    + mcp.map((m) => `<span class="tag scope-chip mcp" title="${esc(m.type)} MCP">⚙ ${esc(m.name)}</span>`).join(" ");
-  document.getElementById("edit-scope").onclick = async () => {
-    const next = prompt("Scope (one per line):", scope.map((e) => e.value).join("\n"));
-    if (next == null) return;
-    await api(`/api/sessions/${cur.id}/scope`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: next.split("\n") }) });
-    sessionView(cur.id);
-  };
-}
-
-function renderTab() {
-  const b = document.getElementById("tab-body");
-  if (cur.tab === "hypotheses") return renderHypotheses(b);
-  if (cur.tab === "findings") return renderTable(b, "findings", findingsCols, severityFacets(), { key: "severity", dir: "desc" });
-  if (cur.tab === "endpoints") return renderTable(b, "assets", assetCols, kindFacets(), { key: "value", dir: "asc" });
-  if (cur.tab === "chains") return renderChains(b);
-  if (cur.tab === "activity") return renderActivity(b);
-}
+// ---------------- session workspace ----------------
+const TABS = [
+  ["overview", "Overview", null],
+  ["findings", "Findings", (c) => c.findings],
+  ["hypotheses", "Hypotheses", (c) => c.hypotheses],
+  ["paths", "Attack paths", (c) => c.chains],
+  ["endpoints", "Endpoints", (c) => c.assets],
+  ["evidence", "Evidence", (c) => c.screenshots],
+  ["activity", "Activity", null],
+];
 let liveRefresh = () => {};
 
-// ---- hypotheses: one list of panels. Filter by status, search, page. A panel
-// shows status + confidence + a one-line peek; click it to expand rationale and
-// evidence inline (no popups). Everything we show is already in the row, so a
-// click costs no request and the DOM still holds at most one page of panels.
+async function sessionView(id) {
+  page();
+  const tab = new URLSearchParams(location.hash.split("?")[1] || "").get("tab") || "overview";
+  const { session, counts } = await api(`/api/sessions/${encodeURIComponent(id)}`);
+  markNav("sessions");
+  cur = { id, session, counts, tab: TABS.some(([k]) => k === tab) ? tab : "overview", opts: {}, shots: null };
+  view.innerHTML = `
+    <header class="page-head">
+      <div class="lead">
+        <div class="crumbs"><a href="#/">Sessions</a><span>/</span><span class="clip" style="max-width:40ch">${esc(session.title)}</span></div>
+        <h1 class="page-title"><span id="s-title">${esc(session.title)}</span> <span id="s-status"></span></h1>
+        <div class="page-sub" id="s-sub"></div>
+      </div>
+      <div class="actions" id="run-btns"></div>
+    </header>
+    <div id="banner"></div>
+    <div id="demo-bar"></div>
+    <section class="kpis six" id="kpis" aria-label="Session totals"></section>
+    <nav class="tabbar" id="tabs" aria-label="Session sections"></nav>
+    <div id="tab-body"></div>`;
+  paintHeader(); paintKpis(); paintTabs(); renderTab();
+  if (session.status === "error" && session.error)
+    banner("err", `<b>The last run failed.</b> ${esc(session.error)}`);
+
+  sse = new EventSource(`/api/sessions/${encodeURIComponent(id)}/stream`);
+  sse.onmessage = (ev) => {
+    const d = JSON.parse(ev.data);
+    if (!cur || cur.id !== id) return;
+    const was = cur.session.status;
+    cur.session = d.session; cur.counts = d.counts;
+    paintHeader(); paintKpis(); paintTabs();
+    if (was !== "error" && d.session.status === "error" && d.session.error) banner("err", `<b>The run stopped with an error.</b> ${esc(d.session.error)}`);
+    liveRefresh();
+  };
+}
+
+function paintHeader() {
+  const s = cur.session;
+  $("s-status").innerHTML = statusPill(s.status);
+  let cfg = {}; try { cfg = JSON.parse(s.config_json || "{}"); } catch {}
+  const scope = JSON.parse(s.scope_json || "[]");
+  $("s-sub").innerHTML = [
+    `<span>${kindLabel(s.goal_kind)}</span>`,
+    cfg.model ? `<span class="mono">${esc(cfg.model)}</span>` : `<span class="muted">no model set</span>`,
+    `<span>${plural(scope.length, "target")} in scope</span>`,
+    `<span title="${esc(stamp(s.created_at))}">created ${rel(s.created_at)}</span>`,
+  ].join(`<span class="sep" aria-hidden="true">·</span>`);
+  const el = $("run-btns");
+  const running = s.status === "running";
+  const key = running ? "run" : "idle:" + s.status;
+  if (el.dataset.key === key) return; // don't rebuild (and reset) buttons on every live tick
+  el.dataset.key = key;
+  el.innerHTML = running
+    ? `<button class="btn btn-danger" id="b-stop">${I.stop} Stop</button>`
+    : `<button class="btn btn-ghost" id="b-demo" title="Load demo data to try the UI at scale">Demo data</button>
+       <button class="btn btn-primary" id="b-start">${I.play} ${s.status === "configuring" ? "Start" : "Run again"}</button>`;
+  const stop = $("b-stop");
+  if (stop) stop.onclick = async () => {
+    busy(stop, true);
+    try { await api(`/api/sessions/${cur.id}/stop`, { method: "POST" }); } catch (e) { banner("err", `<b>Couldn't stop the run.</b> ${esc(e.message)}`); busy(stop, false); }
+  };
+  const start = $("b-start");
+  if (start) start.onclick = async () => {
+    busy(start, true); clearBanner();
+    try { await api(`/api/sessions/${cur.id}/start`, { method: "POST" }); }
+    catch (e) { banner("err", `<b>Couldn't start the agent.</b> ${esc(e.message)}`); busy(start, false); }
+  };
+  const demo = $("b-demo");
+  if (demo) demo.onclick = () => toggleDemoBar();
+}
+function banner(kind, html) {
+  const el = $("banner"); if (!el) return;
+  el.innerHTML = `<div class="banner ${kind}" role="${kind === "err" ? "alert" : "status"}"><div class="msg">${html}</div>
+    <button class="x" aria-label="Dismiss">×</button></div>`;
+  el.querySelector(".x").onclick = clearBanner;
+}
+function clearBanner() { const el = $("banner"); if (el) el.innerHTML = ""; }
+function toggleDemoBar() {
+  const el = $("demo-bar");
+  if (el.innerHTML) { el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="inline-bar">
+    <span class="muted">Fill this session with generated data to try the UI at scale.</span>
+    <label class="help" for="demo-n" style="margin:0">Endpoints</label>
+    <input class="input is-small" type="number" min="1" max="20000" value="10000" id="demo-n">
+    <button class="btn btn-sm btn-primary" id="demo-go">Load</button>
+    <button class="btn btn-sm btn-ghost" id="demo-x">Cancel</button></div>`;
+  $("demo-x").onclick = () => (el.innerHTML = "");
+  $("demo-go").onclick = async () => {
+    const n = Math.min(20000, Math.max(1, Number($("demo-n").value) || 0));
+    busy($("demo-go"), true);
+    try { await api(`/api/sessions/${cur.id}/demo`, json("POST", { n })); el.innerHTML = ""; sessionView(cur.id); }
+    catch (e) { el.innerHTML = ""; banner("err", esc(e.message)); }
+  };
+}
+
+function paintKpis() {
+  const s = cur.session, c = cur.counts;
+  const hs = c.hypothesesByStatus || {}, fs = c.findingsBySeverity || {};
+  const running = s.status === "running";
+  $("kpis").innerHTML = `
+    <div class="kpi ${running ? "live" : ""}"><div class="kpi-label">Spend${running ? ` <span class="pill st-running sq" style="height:18px"><span class="dot"></span>live</span>` : ""}</div>
+      <div class="kpi-value">${fmtCost(s.cost_usd)}</div>
+      <div class="kpi-foot">${num(s.tokens_in)} in · ${num(s.tokens_out)} out</div></div>
+    <div class="kpi"><div class="kpi-label">Steps</div><div class="kpi-value">${num(s.steps)}</div><div class="kpi-foot">tool calls by the agent</div></div>
+    <div class="kpi"><div class="kpi-label">Findings</div><div class="kpi-value">${num(c.findings)}</div><div class="kpi-foot">${sevCounts(fs)}</div></div>
+    <div class="kpi"><div class="kpi-label">Confirmed</div><div class="kpi-value">${num(hs.confirmed || 0)}<small> of ${num(c.hypotheses)}</small></div>
+      <div class="kpi-foot">${num(hs.testing || 0)} testing · ${num(hs.proposed || 0)} proposed</div></div>
+    <div class="kpi"><div class="kpi-label">Attack paths</div><div class="kpi-value">${num(c.chains)}</div><div class="kpi-foot">${plural(c.screenshots || 0, "screenshot")}</div></div>
+    <div class="kpi"><div class="kpi-label">Endpoints</div><div class="kpi-value">${num(c.assets)}</div><div class="kpi-foot">discovered surface</div></div>`;
+}
+function paintTabs() {
+  const nav = $("tabs"); if (!nav) return;
+  nav.innerHTML = TABS.map(([k, label, n]) =>
+    `<a href="#/s/${esc(encodeURIComponent(cur.id))}?tab=${k}" data-tab="${k}" class="${cur.tab === k ? "on" : ""}" ${cur.tab === k ? `aria-current="page"` : ""}>${label}${n ? `<span class="n">${num(n(cur.counts))}</span>` : ""}</a>`).join("");
+  nav.querySelectorAll("a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); goTab(a.dataset.tab); }));
+}
+// switch tab without a hashchange (which would rebuild the whole page and reconnect SSE)
+function goTab(tab, opts = {}) {
+  cur.tab = tab; cur.opts = opts;
+  history.replaceState(null, "", `#/s/${encodeURIComponent(cur.id)}?tab=${tab}`);
+  paintTabs(); renderTab();
+}
+function renderTab() {
+  liveRefresh = () => {};
+  const b = $("tab-body");
+  const r = ({ overview: renderOverview, findings: renderFindings, hypotheses: renderHypotheses, paths: renderPaths,
+     endpoints: renderEndpoints, evidence: renderEvidence, activity: renderActivity })[cur.tab](b);
+  if (r && r.catch) r.catch((e) => { b.innerHTML = `<div class="banner err"><div class="msg">${esc(e.message)}</div></div>`; });
+}
+
+// ---- overview: severity, top findings, hypothesis pipeline, paths, live feed, scope, config
+const SEVS = ["critical", "high", "medium", "low", "info"];
 const HSTATUS = ["proposed", "testing", "confirmed", "refuted", "abandoned"];
-const expanded = new Set(); // hypothesis ids currently open, kept across live refresh
-const HYP_SORTS = [["confidence", "Confidence"], ["status", "Status"], ["title", "Title"], ["updated", "Updated"], ["created", "Created"]];
-function renderHypotheses(b) {
-  const state = { q: "", status: "", offset: 0, limit: 20, sort: "confidence", dir: "desc" };
+const SEV_COLOR = { critical: "#ff4d5e", high: "#ff8a3d", medium: "#f5c84c", low: "#4cb3ff", info: "#6b7688" };
+const HYP_COLOR = { proposed: "#6b7688", testing: "#f5c84c", confirmed: "#3ecf8e", refuted: "#a082ff", abandoned: "#3a4352" };
+function stackBar(keys, counts) {
+  const total = keys.reduce((a, k) => a + (counts[k] || 0), 0);
+  if (!total) return `<div class="bar"></div>`;
+  return `<div class="bar" role="img" aria-label="${keys.map((k) => `${counts[k] || 0} ${k}`).join(", ")}">${keys.filter((k) => counts[k])
+    .map((k) => `<i class="${k}" style="flex:${counts[k]}" title="${num(counts[k])} ${k}"></i>`).join("")}</div>`;
+}
+function legend(keys, counts, colors, attr) {
+  return `<div class="legend">${keys.map((k) =>
+    `<button data-${attr}="${k}"><span class="sw" style="background:${colors[k]}"></span>${k}<b>${num(counts[k] || 0)}</b></button>`).join("")}</div>`;
+}
+function renderOverview(b) {
+  const c = cur.counts, s = cur.session;
+  let cfg = {}; try { cfg = JSON.parse(s.config_json || "{}"); } catch {}
+  const mcp = cfg.mcp || [];
   b.innerHTML = `
-    <div class="is-flex is-align-items-center mb-3" style="gap:1rem;flex-wrap:wrap">
-      <input class="input" style="max-width:280px" id="h-q" placeholder="search title or rationale…">
-      <div class="facets" id="h-facets"></div>
-      <div class="sortbar ml-auto">
-        <span class="muted is-size-7">sort</span>
-        <div class="select is-small"><select id="h-sort">
-          ${HYP_SORTS.map(([k, label]) => `<option value="${k}">${label}</option>`).join("")}
-        </select></div>
-        <button class="button is-small" id="h-dir" title="toggle direction"></button>
+  <div class="grid-2">
+    <div class="stack">
+      <section class="card"><div class="card-head"><h2 class="card-title">Findings by severity <span class="n">${num(c.findings)}</span></h2>
+        <button class="btn btn-ghost btn-sm" data-go="findings">View all</button></div>
+        <div class="card-body">${c.findings ? stackBar(SEVS, c.findingsBySeverity || {}) + legend(SEVS, c.findingsBySeverity || {}, SEV_COLOR, "sev")
+          : `<p class="muted">No findings yet. A finding is recorded once the agent has proof: a request and a response that show the issue.</p>`}</div></section>
+      <section class="card"><div class="card-head"><h2 class="card-title">Top findings</h2></div>
+        <div class="card-body flush" id="ov-top"><p class="muted" style="padding:16px">Loading…</p></div></section>
+      <section class="card"><div class="card-head"><h2 class="card-title">Hypotheses <span class="n">${num(c.hypotheses)}</span></h2>
+        <button class="btn btn-ghost btn-sm" data-go="hypotheses">View all</button></div>
+        <div class="card-body">${c.hypotheses ? stackBar(HSTATUS, c.hypothesesByStatus || {}) + legend(HSTATUS, c.hypothesesByStatus || {}, HYP_COLOR, "hs")
+          : `<p class="muted">The agent hasn't raised any hypotheses yet.</p>`}</div></section>
+      <section class="card"><div class="card-head"><h2 class="card-title">Attack paths <span class="n">${num(c.chains)}</span></h2>
+        ${c.chains ? `<button class="btn btn-ghost btn-sm" data-go="paths">View all</button>` : ""}</div>
+        <div class="card-body flush" id="ov-paths">${c.chains ? "" : `<p class="muted" style="padding:16px">None yet. A path appears when the agent links findings into one route to impact.</p>`}</div></section>
+    </div>
+    <div class="stack">
+      <section class="card"><div class="card-head"><h2 class="card-title">Live activity</h2>
+        ${s.status === "running" ? statusPill("running") : ""}</div>
+        <div class="card-body flush"><ul class="feed" id="ov-feed"></ul></div>
+        <div class="card-foot"><span class="muted">Newest first</span><button class="btn btn-ghost btn-sm" data-go="activity">Full activity</button></div></section>
+      <section class="card"><div class="card-head"><h2 class="card-title">Scope</h2>
+        <button class="btn btn-sm" id="scope-edit">Edit</button></div>
+        <div class="card-body" id="ov-scope"></div></section>
+      <section class="card"><div class="card-head"><h2 class="card-title">Run configuration</h2></div>
+        <div class="card-body"><dl class="kv">
+          <dt>Goal</dt><dd>${esc(s.goal_text)}</dd>
+          <dt>Model</dt><dd class="mono">${esc(cfg.model || "—")}</dd>
+          <dt>Endpoint</dt><dd class="mono">${esc(cfg.baseUrl || "—")}</dd>
+          <dt>Key</dt><dd>${cfg.profileId ? "from the chosen profile" : `<span class="mono">OPERATOR_PROVIDER_KEY</span>`}</dd>
+          <dt>Network guard</dt><dd>${cfg.netGuard === false ? "off" : "on — out-of-scope hosts are blocked"}</dd>
+          <dt>MCP servers</dt><dd>${mcp.length ? `<span class="pills">${mcp.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}</dd>
+          <dt>Context</dt><dd>${cfg.context ? `${num(cfg.context.length)} characters <button class="btn btn-ghost btn-sm" id="ctx-toggle">Show</button>
+            <pre class="code cfg-ctx hidden" id="ctx-body">${esc(cfg.context)}</pre>` : "none"}</dd>
+        </dl></div></section>
+    </div>
+  </div>`;
+  b.querySelectorAll("[data-go]").forEach((x) => (x.onclick = () => goTab(x.dataset.go)));
+  b.querySelectorAll("[data-sev]").forEach((x) => (x.onclick = () => goTab("findings", { severity: x.dataset.sev })));
+  b.querySelectorAll("[data-hs]").forEach((x) => (x.onclick = () => goTab("hypotheses", { status: x.dataset.hs })));
+  const ctx = $("ctx-toggle");
+  if (ctx) ctx.onclick = () => { const p = $("ctx-body"); p.classList.toggle("hidden"); ctx.textContent = p.classList.contains("hidden") ? "Show" : "Hide"; };
+  paintScope();
+  $("scope-edit").onclick = editScope;
+
+  const loadTop = async () => {
+    const r = await api(`/api/sessions/${cur.id}/findings?limit=5&sort=severity&dir=desc`);
+    const el = $("ov-top"); if (!el) return;
+    el.innerHTML = r.rows.length ? `<table class="tbl"><tbody>${r.rows.map((f) => `
+      <tr class="row" data-id="${esc(f.id)}" tabindex="0"><td style="width:1%">${sevPill(f.severity)}</td>
+        <td class="cell-clip"><span title="${esc(f.detail)}">${esc(f.detail)}</span></td>
+        <td class="right nowrap muted">${rel(f.created_at)}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="muted" style="padding:16px">Nothing proven yet.</p>`;
+    el.querySelectorAll("tr.row").forEach((tr) => {
+      tr.onclick = () => goTab("findings", { open: tr.dataset.id });
+      tr.onkeydown = (e) => { if (e.key === "Enter") tr.onclick(); };
+    });
+  };
+  const loadPaths = async () => {
+    if (!cur.counts.chains) return;
+    const { chains } = await api(`/api/sessions/${cur.id}/chains`);
+    const el = $("ov-paths"); if (!el) return;
+    el.innerHTML = `<ul class="feed">${chains.slice(0, 4).map((ch, i) => {
+      const steps = JSON.parse(ch.steps_json || "[]");
+      return `<li class="k-chain" data-i="${i}" tabindex="0" style="cursor:pointer"><span class="dot"></span>
+        <span class="what"><b>${esc(ch.impact || "Attack path")}</b><span class="muted"> · ${plural(steps.length, "step")}</span></span><time>${rel(ch.created_at)}</time></li>`;
+    }).join("")}</ul>`;
+    el.querySelectorAll("li").forEach((li) => {
+      li.onclick = () => goTab("paths", { open: +li.dataset.i });
+      li.onkeydown = (e) => { if (e.key === "Enter") li.onclick(); };
+    });
+  };
+  const loadFeed = async () => {
+    const rows = await api(`/api/sessions/${cur.id}/events?tail=12`);
+    const el = $("ov-feed"); if (!el) return;
+    el.innerHTML = rows.length ? rows.reverse().map(feedItem).join("") : `<li><span></span><span class="what muted">No activity yet. Start the session to set the agent going.</span></li>`;
+  };
+  liveRefresh = debounce(() => { loadFeed().catch(() => {}); loadTop().catch(() => {}); }, 600);
+  return Promise.all([loadTop(), loadPaths(), loadFeed()]);
+}
+function paintScope() {
+  const el = $("ov-scope"); if (!el) return;
+  const scope = JSON.parse(cur.session.scope_json || "[]");
+  el.innerHTML = scope.length
+    ? `<div class="pills">${scope.map((e) => `<span class="pill mono break" title="${esc(e.kind)}" style="height:auto;min-height:22px;white-space:normal">${esc(e.value)}</span>`).join("")}</div>
+       <p class="help mt-3">A domain covers all its subdomains. Anything else is off-limits to the agent.</p>`
+    : `<p class="muted">Nothing in scope. The agent won't touch any target until you add one.</p>`;
+}
+function editScope() {
+  const el = $("ov-scope"); const btn = $("scope-edit");
+  const scope = JSON.parse(cur.session.scope_json || "[]");
+  btn.classList.add("hidden");
+  el.innerHTML = `<label class="label" for="scope-ta">One entry per line</label>
+    <textarea class="textarea mono" id="scope-ta" rows="6">${esc(scope.map((e) => e.value).join("\n"))}</textarea>
+    ${cur.session.status === "running" ? `<p class="help">The running agent picks up the new scope on its next check.</p>` : ""}
+    <div class="actions mt-3"><button class="btn btn-primary btn-sm" id="scope-save">Save scope</button>
+      <button class="btn btn-ghost btn-sm" id="scope-cancel">Cancel</button><span class="note err" id="scope-err"></span></div>`;
+  $("scope-ta").focus();
+  $("scope-cancel").onclick = () => { btn.classList.remove("hidden"); paintScope(); };
+  $("scope-save").onclick = async () => {
+    const save = $("scope-save"); busy(save, true);
+    try {
+      await api(`/api/sessions/${cur.id}/scope`, json("PATCH", { scope: $("scope-ta").value.split("\n").map((x) => x.trim()).filter(Boolean) }));
+      cur.session = (await api(`/api/sessions/${encodeURIComponent(cur.id)}`)).session;
+      btn.classList.remove("hidden"); paintScope(); paintHeader();
+    } catch (e) { $("scope-err").textContent = e.message; busy(save, false); }
+  };
+}
+
+// readable one-liners for the activity feed
+function describe(e) {
+  let p = {}; try { p = JSON.parse(e.payload_json || "{}"); } catch {}
+  const t = e.type;
+  const short = (x, n = 140) => { const s = typeof x === "string" ? x : JSON.stringify(x); return s.length > n ? s.slice(0, n) + "…" : s; };
+  if (t === "hypothesis.create") return ["hyp", `New hypothesis <b>${esc(short(p.title || "", 120))}</b>`];
+  if (t === "hypothesis.update") return ["hyp", `Hypothesis ${p.status ? `marked <b>${esc(p.status)}</b>` : "updated"}`];
+  if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}`];
+  if (t === "chain.record") return ["chain", "Attack path recorded"];
+  if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
+  if (t === "asset.record") return ["", `${plural(p.count || 0, "asset")} recorded`];
+  if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
+  if (t === "scope.edit") return ["", "Scope edited"];
+  if (t === "demo.seed") return ["", `Demo data loaded (${num(p.n)} endpoints)`];
+  if (t === "stopped") return ["", `Stopped${p.reason ? ` — ${esc(p.reason)}` : ""}`];
+  if (t === "session.idle") return ["ok", "Agent finished"];
+  if (t.endsWith(".error")) return ["err", `Error: ${esc(short(p.error || p, 220))}`];
+  if (t.startsWith("session.tool")) return ["tool", `Tool <b>${esc(e.tool || p.tool || "call")}</b>${p.input ? ` <span class="mono">${esc(short(p.input, 100))}</span>` : ""}`];
+  return ["", `<span class="mono">${esc(t)}</span> <span class="mono">${esc(short(p, 100))}</span>`];
+}
+function feedItem(e) {
+  const [k, html] = describe(e);
+  const long = html.replace(/<[^>]+>/g, "").length > 90;
+  return `<li class="k-${k}${long ? " long" : ""}"${long ? ` title="Click to expand"` : ""}><span class="dot"></span><span class="what">${html}</span><time title="${esc(stamp(e.ts))}">${clock(e.ts)}</time></li>`;
+}
+
+// ---- generic server-backed table: search, facet filter, sortable headers, pager,
+// optional detail row that expands in place under the clicked row.
+function dataTable(b, { path, cols, facets, facetParam, defaultSort, detail, limit = 50, preset = {}, placeholder = "Search" }) {
+  const st = { q: "", filter: preset.filter || "", offset: 0, limit, sort: defaultSort.key, dir: defaultSort.dir, open: new Set(preset.open ? [preset.open] : []) };
+  b.innerHTML = `
+    <div class="toolbar">
+      <label class="search">${I.search}<input class="input" id="t-q" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></label>
+      <div class="seg" id="t-seg" role="group" aria-label="Filter"></div>
+    </div>
+    <section class="card"><div class="tbl-wrap"><table class="tbl">
+      <thead id="t-head"></thead><tbody id="t-rows"></tbody></table></div>
+      <div class="pager"><span id="t-info"></span><div class="btns">
+        <button class="btn btn-sm" id="t-prev">Previous</button><button class="btn btn-sm" id="t-next">Next</button></div></div>
+    </section>`;
+  const paintSeg = () => {
+    const f = facets();
+    const total = f.reduce((a, x) => a + x.count, 0);
+    $("t-seg").innerHTML = [{ v: "", label: "All", count: total }, ...f].map((x) =>
+      `<button class="${st.filter === x.v ? "on" : ""}" data-v="${esc(x.v)}">${x.color ? `<span class="sw" style="background:${x.color}"></span>` : ""}${esc(x.label)}<span class="n">${num(x.count)}</span></button>`).join("");
+    $("t-seg").querySelectorAll("button").forEach((btn) => (btn.onclick = () => { st.filter = btn.dataset.v; st.offset = 0; paintSeg(); load(); }));
+  };
+  const paintHead = () => {
+    $("t-head").innerHTML = `<tr>${cols.map((c, i) => {
+      const xs = (c.right ? " right" : "") + (c.hideSm ? " hide-sm" : "");
+      if (!c.sort) return `<th class="${xs}">${c.h}</th>`;
+      const on = st.sort === c.sort;
+      return `<th class="sortable ${on ? "sorted" : ""}${xs}" data-i="${i}" aria-sort="${on ? (st.dir === "asc" ? "ascending" : "descending") : "none"}">${c.h}<span class="arr">${on ? (st.dir === "asc" ? "↑" : "↓") : "↕"}</span></th>`;
+    }).join("")}</tr>`;
+    $("t-head").querySelectorAll(".sortable").forEach((th) => (th.onclick = () => {
+      const c = cols[+th.dataset.i];
+      if (st.sort === c.sort) st.dir = st.dir === "asc" ? "desc" : "asc"; else { st.sort = c.sort; st.dir = c.dir || "desc"; }
+      st.offset = 0; paintHead(); load();
+    }));
+  };
+  const load = async () => {
+    const qs = new URLSearchParams({ limit: st.limit, offset: st.offset, sort: st.sort, dir: st.dir });
+    if (st.q) qs.set("q", st.q);
+    if (st.filter) qs.set(facetParam, st.filter);
+    const r = await api(`/api/sessions/${cur.id}/${path}?${qs}`);
+    const body = $("t-rows"); if (!body) return;
+    body.innerHTML = r.rows.map((row) => {
+      const open = detail && st.open.has(row.id);
+      return `<tr class="${detail ? "row" : ""} ${open ? "open" : ""}" data-id="${esc(row.id)}" ${detail ? `tabindex="0" aria-expanded="${open}"` : ""}>${cols.map((c) => `<td class="${c.cls || ""}${c.hideSm ? " hide-sm" : ""}">${c.c(row)}</td>`).join("")}</tr>`
+        + (open ? `<tr class="detail"><td colspan="${cols.length}">${detail(row)}</td></tr>` : "");
+    }).join("") || `<tr><td colspan="${cols.length}" class="has-text-centered muted" style="padding:32px">${st.q || st.filter ? "Nothing matches this filter." : "Nothing recorded yet."}</td></tr>`;
+    if (detail) body.querySelectorAll("tr.row").forEach((tr) => {
+      tr.onclick = () => { st.open.has(tr.dataset.id) ? st.open.delete(tr.dataset.id) : st.open.add(tr.dataset.id); load(); };
+      tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tr.onclick(); } };
+    });
+    const from = r.total ? r.offset + 1 : 0, to = Math.min(r.offset + r.limit, r.total);
+    $("t-info").textContent = `${num(from)}–${num(to)} of ${num(r.total)}`;
+    $("t-prev").disabled = r.offset <= 0;
+    $("t-next").disabled = to >= r.total;
+  };
+  $("t-q").oninput = debounce((e) => { st.q = e.target.value.trim(); st.offset = 0; load(); });
+  $("t-prev").onclick = () => { st.offset = Math.max(0, st.offset - st.limit); load(); };
+  $("t-next").onclick = () => { st.offset += st.limit; load(); };
+  paintSeg(); paintHead();
+  return { done: load(), refresh: () => { paintSeg(); load().catch(() => {}); } };
+}
+
+function renderFindings(b) {
+  const t = dataTable(b, {
+    path: "findings", facetParam: "severity", placeholder: "Search findings",
+    preset: { filter: cur.opts.severity, open: cur.opts.open },
+    defaultSort: { key: "severity", dir: "desc" },
+    facets: () => SEVS.map((s) => ({ v: s, label: s, count: cur.counts.findingsBySeverity?.[s] || 0, color: SEV_COLOR[s] })),
+    cols: [
+      { h: "Severity", sort: "severity", dir: "desc", cls: "nowrap", c: (r) => sevPill(r.severity) },
+      { h: "Finding", sort: "detail", dir: "asc", cls: "cell-clip", c: (r) => `<span style="color:var(--text)">${esc(r.detail)}</span>` },
+      { h: "Hypothesis", hideSm: true, cls: "nowrap muted", c: (r) => r.hypothesis_title ? `<span class="clip" style="display:inline-block;max-width:260px;vertical-align:bottom">${esc(r.hypothesis_title)}</span>` : "—" },
+      { h: "Found", sort: "created", dir: "desc", right: true, hideSm: true, cls: "right nowrap muted", c: (r) => `<span title="${esc(stamp(r.created_at))}">${rel(r.created_at)}</span>` },
+    ],
+    detail: (r) => `
+      <p class="sec-h">Finding</p><p class="prose">${esc(r.detail)}</p>
+      <dl class="kv mt-3">
+        <dt>Severity</dt><dd>${sevPill(r.severity)}</dd>
+        <dt>Hypothesis</dt><dd>${r.hypothesis_title ? esc(r.hypothesis_title) : "—"}</dd>
+        <dt>Recorded</dt><dd>${esc(stamp(r.created_at))}</dd>
+        <dt>ID</dt><dd class="mono">${esc(r.id)}</dd>
+      </dl>
+      <p class="sec-h">Evidence</p>
+      ${r.request || r.response ? `<div class="code-pair">
+        <div><p class="help mb-1">Request</p><pre class="code">${esc(r.request || "—")}</pre></div>
+        <div><p class="help mb-1">Response</p><pre class="code">${esc(r.response || "—")}</pre></div></div>`
+        : `<p class="muted">No request or response was captured for this finding.</p>`}`,
+  });
+  liveRefresh = debounce(t.refresh, 800);
+  return t.done;
+}
+function renderEndpoints(b) {
+  const kinds = () => Object.keys(cur.counts.assetsByKind || {}).sort();
+  const t = dataTable(b, {
+    path: "assets", facetParam: "kind", placeholder: "Search endpoints, hosts, URLs",
+    defaultSort: { key: "value", dir: "asc" },
+    facets: () => kinds().map((k) => ({ v: k, label: k, count: cur.counts.assetsByKind[k] })),
+    cols: [
+      { h: "Kind", sort: "kind", dir: "asc", cls: "nowrap", c: (r) => `<span class="pill sq">${esc(r.kind)}</span>` },
+      { h: "Value", sort: "value", dir: "asc", cls: "cell-clip", c: (r) => `<span class="url" title="${esc(r.value)}">${esc(r.value)}</span>` },
+      { h: "Seen", sort: "created", dir: "desc", right: true, hideSm: true, cls: "right nowrap muted", c: (r) => rel(r.created_at) },
+    ],
+  });
+  return t.done;
+}
+
+// ---- hypotheses: one list. Filter by status, search, sort, page. A row shows status,
+// title, a one-line peek and confidence; click to expand rationale, evidence and
+// screenshots inline. Everything shown is already in the row, so expanding costs no request.
+const expanded = new Set();
+const EV_PEEK = 6; // evidence lines shown before "Show all"
+const HYP_SORTS = [["confidence", "Confidence"], ["status", "Status"], ["title", "Title"], ["updated", "Last updated"], ["created", "Created"]];
+async function shotsFor() {
+  if (!cur.shots) cur.shots = await api(`/api/sessions/${cur.id}/screenshots`).catch(() => []);
+  return cur.shots;
+}
+function renderHypotheses(b) {
+  const st = { q: "", status: cur.opts.status || "", offset: 0, limit: 25, sort: "confidence", dir: "desc" };
+  b.innerHTML = `
+    <div class="toolbar">
+      <label class="search">${I.search}<input class="input" id="h-q" placeholder="Search hypotheses" aria-label="Search hypotheses"></label>
+      <div class="seg" id="h-seg" role="group" aria-label="Filter by status"></div>
+      <div class="sortgrp">
+        <label class="help" for="h-sort" style="margin:0">Sort by</label>
+        <div class="select is-small"><select id="h-sort">${HYP_SORTS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></div>
+        <button class="btn btn-sm" id="h-dir"></button>
       </div>
     </div>
-    <div id="h-list"></div>
-    <div class="pager mt-3"><button class="button is-small" id="h-prev">‹ Prev</button>
-      <span id="h-info" class="muted"></span>
-      <button class="button is-small" id="h-next">Next ›</button></div>`;
-  const facets = () => {
+    <section class="card"><div class="list" id="h-list"></div>
+      <div class="pager"><span id="h-info"></span><div class="btns">
+        <button class="btn btn-sm" id="h-prev">Previous</button><button class="btn btn-sm" id="h-next">Next</button></div></div></section>`;
+  const paintSeg = () => {
     const c = cur.counts.hypothesesByStatus || {};
-    const total = Object.values(c).reduce((a, n) => a + n, 0);
-    const chip = (v, label, n) =>
-      `<span class="tag st-chip ${v ? "st-" + v : "is-light"} ${state.status === v ? "active" : ""}" data-v="${v}">${label} <span class="ml-1 muted">${num(n)}</span></span>`;
-    return chip("", "all", total) + HSTATUS.map((s) => chip(s, s, c[s] || 0)).join("");
-  };
-  const paintFacets = () => {
-    const el = document.getElementById("h-facets"); if (!el) return;
-    el.innerHTML = facets();
-    el.querySelectorAll(".tag").forEach((t) => (t.onclick = () => {
-      state.status = t.dataset.v; state.offset = 0; load();
-    }));
+    $("h-seg").innerHTML = [["", "All", cur.counts.hypotheses], ...HSTATUS.map((s) => [s, s, c[s] || 0])].map(([v, label, n]) =>
+      `<button class="${st.status === v ? "on" : ""}" data-v="${v}">${v ? `<span class="sw" style="background:${HYP_COLOR[v]}"></span>` : ""}${label}<span class="n">${num(n)}</span></button>`).join("");
+    $("h-seg").querySelectorAll("button").forEach((x) => (x.onclick = () => { st.status = x.dataset.v; st.offset = 0; paintSeg(); load(); }));
   };
   const paintDir = () => {
-    const btn = document.getElementById("h-dir"); if (!btn) return;
-    btn.textContent = state.dir === "asc" ? "↑ asc" : "↓ desc";
+    const d = $("h-dir"); d.textContent = st.dir === "asc" ? "↑" : "↓";
+    d.title = d.ariaLabel = st.dir === "asc" ? "Ascending — click for descending" : "Descending — click for ascending";
   };
   const load = async () => {
-    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset, sort: state.sort, dir: state.dir });
-    if (state.q) qs.set("q", state.q);
-    if (state.status) qs.set("status", state.status);
-    const r = await api(`/api/sessions/${cur.id}/hypotheses?${qs}`);
-    const list = document.getElementById("h-list"); if (!list) return;
-    list.innerHTML = r.rows.map(hypPanel).join("")
-      || `<p class="muted has-text-centered p-5">No hypotheses ${state.q || state.status ? "match that filter" : "yet"}.</p>`;
-    list.querySelectorAll(".hpanel-head").forEach((head) => (head.onclick = () => {
-      const panel = head.parentElement, id = panel.dataset.id;
-      panel.classList.toggle("open");
-      panel.classList.contains("open") ? expanded.add(id) : expanded.delete(id);
+    const qs = new URLSearchParams({ limit: st.limit, offset: st.offset, sort: st.sort, dir: st.dir });
+    if (st.q) qs.set("q", st.q);
+    if (st.status) qs.set("status", st.status);
+    const [r, shots] = await Promise.all([api(`/api/sessions/${cur.id}/hypotheses?${qs}`), shotsFor()]);
+    const list = $("h-list"); if (!list) return;
+    list.innerHTML = r.rows.map((h) => hypItem(h, shots)).join("")
+      || `<p class="muted has-text-centered" style="padding:32px">${st.q || st.status ? "No hypothesis matches this filter." : "No hypotheses yet."}</p>`;
+    list.querySelectorAll("[data-more]").forEach((btn) => (btn.onclick = () => {
+      btn.parentElement.querySelectorAll(".ev-more").forEach((li) => li.classList.remove("hidden")); btn.remove();
     }));
+    list.querySelectorAll(".item-head").forEach((head) => {
+      head.onclick = () => {
+        const item = head.parentElement, id = item.dataset.id;
+        item.classList.toggle("open");
+        head.setAttribute("aria-expanded", item.classList.contains("open"));
+        item.classList.contains("open") ? expanded.add(id) : expanded.delete(id);
+      };
+      head.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); head.onclick(); } };
+    });
     const from = r.total ? r.offset + 1 : 0, to = Math.min(r.offset + r.limit, r.total);
-    document.getElementById("h-info").textContent = `${num(from)}–${num(to)} of ${num(r.total)}`;
-    document.getElementById("h-prev").disabled = r.offset <= 0;
-    document.getElementById("h-next").disabled = to >= r.total;
-    paintFacets();
+    $("h-info").textContent = `${num(from)}–${num(to)} of ${num(r.total)}`;
+    $("h-prev").disabled = r.offset <= 0;
+    $("h-next").disabled = to >= r.total;
   };
-  document.getElementById("h-q").oninput = debounce((e) => { state.q = e.target.value.trim(); state.offset = 0; load(); });
-  document.getElementById("h-prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); load(); };
-  document.getElementById("h-next").onclick = () => { state.offset += state.limit; load(); };
-  document.getElementById("h-sort").onchange = (e) => {
-    state.sort = e.target.value;
-    // default each column to its most useful direction on first pick
-    state.dir = state.sort === "title" ? "asc" : "desc";
-    state.offset = 0; paintDir(); load();
-  };
-  document.getElementById("h-dir").onclick = () => { state.dir = state.dir === "asc" ? "desc" : "asc"; state.offset = 0; paintDir(); load(); };
-  liveRefresh = debounce(load, 400);
-  paintDir();
-  paintFacets();
-  load();
+  $("h-q").oninput = debounce((e) => { st.q = e.target.value.trim(); st.offset = 0; load(); });
+  $("h-prev").onclick = () => { st.offset = Math.max(0, st.offset - st.limit); load(); };
+  $("h-next").onclick = () => { st.offset += st.limit; load(); };
+  $("h-sort").onchange = (e) => { st.sort = e.target.value; st.dir = st.sort === "title" ? "asc" : "desc"; st.offset = 0; paintDir(); load(); };
+  $("h-dir").onclick = () => { st.dir = st.dir === "asc" ? "desc" : "asc"; st.offset = 0; paintDir(); load(); };
+  liveRefresh = debounce(() => { paintSeg(); load().catch(() => {}); }, 500);
+  paintDir(); paintSeg();
+  return load();
 }
-function hypPanel(h) {
+function hypItem(h, shots) {
   const ev = JSON.parse(h.evidence_json || "[]");
+  const mine = shots.filter((s) => s.hypothesis_id === h.id);
   const conf = h.confidence == null ? null : Math.max(0, Math.min(100, h.confidence));
-  const lvl = conf == null ? "" : conf >= 70 ? "conf-hi" : conf >= 40 ? "conf-mid" : "conf-lo";
-  const peek = esc(h.rationale).slice(0, 150) || "no rationale yet";
-  return `<div class="hpanel ${expanded.has(h.id) ? "open" : ""}" data-id="${h.id}">
-    <div class="hpanel-head">
-      <span class="chev">▸</span>
-      <span class="tag st-${h.status}">${h.status}</span>
-      <div class="hp-main"><div class="hp-title">${esc(h.title)}</div>
-        <div class="hp-peek">${peek}</div></div>
-      ${conf == null ? `<span class="muted is-size-7">—</span>` : `
-        <div class="conf ${lvl}" title="confidence">
-          <div class="conf-track"><div class="conf-fill" style="width:${conf}%"></div></div>
-          <span class="conf-num">${conf}%</span></div>`}
+  const lvl = conf == null ? "" : conf >= 70 ? "hi" : conf >= 40 ? "mid" : "lo";
+  const open = expanded.has(h.id);
+  return `<div class="item ${open ? "open" : ""}" data-id="${esc(h.id)}">
+    <div class="item-head" tabindex="0" role="button" aria-expanded="${open}">
+      <span class="chev" aria-hidden="true">▶</span>
+      ${statusPill(h.status)}
+      <div style="min-width:0"><div class="item-title">${esc(h.title)}</div>
+        <div class="item-peek">${esc(h.rationale) || "No rationale yet"}</div></div>
+      ${conf == null ? `<span class="muted">—</span>` : `<div class="conf ${lvl}" title="Confidence ${conf}%">
+        <div class="conf-track"><div class="conf-fill" style="width:${conf}%"></div></div><span class="conf-num">${conf}%</span></div>`}
     </div>
-    <div class="hpanel-body">
-      <p class="hp-label">Rationale</p>
-      <p>${esc(h.rationale) || "<span class='muted'>none</span>"}</p>
-      <p class="hp-label mt-3">Evidence <span class="muted">(${ev.length})</span></p>
-      ${ev.length ? `<ul class="ev">${ev.map((e) => `<li class="mono">${esc(e)}</li>`).join("")}</ul>` : `<p class="muted">none recorded yet</p>`}
-      <p class="muted mt-3 mono" style="font-size:.7rem">${esc(h.id)}</p>
+    <div class="item-body">
+      <p class="sec-h">Hypothesis</p><p class="prose" style="color:var(--text)">${esc(h.title)}</p>
+      <p class="sec-h">Rationale</p><p class="prose">${esc(h.rationale) || "<span class='muted'>None given.</span>"}</p>
+      <p class="sec-h">Evidence <span class="muted">(${num(ev.length)})</span></p>
+      ${ev.length ? `<ul class="ev-list">${ev.map((e, i) => `<li${i >= EV_PEEK ? ` class="hidden ev-more"` : ""}>${esc(e)}</li>`).join("")}</ul>
+        ${ev.length > EV_PEEK ? `<button class="btn btn-ghost btn-sm more-btn" data-more>Show all ${num(ev.length)}</button>` : ""}` : `<p class="muted">None recorded yet.</p>`}
+      ${mine.length ? `<p class="sec-h">Screenshots</p><div class="thumbs">${mine.map((s) =>
+        `<a href="/api/sessions/${esc(encodeURIComponent(cur.id))}/screenshots/${esc(encodeURIComponent(s.id))}" target="_blank" rel="noopener"><img loading="lazy" src="/api/sessions/${esc(encodeURIComponent(cur.id))}/screenshots/${esc(encodeURIComponent(s.id))}" alt="${esc(s.caption || "screenshot")}"></a>`).join("")}</div>` : ""}
+      <p class="help mt-3">Raised ${esc(stamp(h.created_at))} · updated ${rel(h.updated_at)} · <span class="mono">${esc(h.id)}</span></p>
     </div>
   </div>`;
 }
 
-// ---- generic filtered + sorted + paginated table (findings / endpoints) ----
-// Columns with a `sort` key are clickable headers: first click sorts by that
-// column (its natural direction), a second click flips the direction. Sorting is
-// server-side, so it orders the whole set, not just the page in the DOM.
-function renderTable(b, kind, cols, facets, defaultSort) {
-  const state = { q: "", filter: "", offset: 0, limit: 50, sort: defaultSort.key, dir: defaultSort.dir };
-  b.innerHTML = `
-    <div class="is-flex is-align-items-center mb-3" style="gap:1rem;flex-wrap:wrap">
-      <input class="input" style="max-width:320px" id="t-q" placeholder="search…">
-      <div class="facets" id="t-facets"></div>
-    </div>
-    <div class="rows-wrap"><table class="table is-fullwidth is-hoverable" style="margin:0">
-      <thead id="t-head"></thead>
-      <tbody id="t-rows"></tbody></table></div>
-    <div class="pager mt-3"><button class="button is-small" id="t-prev">‹ Prev</button>
-      <span id="t-info" class="muted"></span>
-      <button class="button is-small" id="t-next">Next ›</button></div>`;
-  document.getElementById("t-facets").innerHTML = facets.map((f) =>
-    `<span class="tag ${f.cls}" data-v="${f.v}">${f.label}${f.count != null ? ` <span class="ml-1 muted">${num(f.count)}</span>` : ""}</span>`).join("");
-  const paintHead = () => {
-    document.getElementById("t-head").innerHTML = `<tr>${cols.map((c, i) => {
-      if (!c.sort) return `<th>${c.h}</th>`;
-      const on = state.sort === c.sort;
-      return `<th class="sortable ${on ? "sorted" : ""}" data-i="${i}">${c.h}<span class="arr">${on ? (state.dir === "asc" ? "↑" : "↓") : "↕"}</span></th>`;
-    }).join("")}</tr>`;
-    document.querySelectorAll("#t-head .sortable").forEach((th) => (th.onclick = () => {
-      const c = cols[+th.dataset.i];
-      if (state.sort === c.sort) state.dir = state.dir === "asc" ? "desc" : "asc";
-      else { state.sort = c.sort; state.dir = c.dir || "desc"; }
-      state.offset = 0; paintHead(); load();
-    }));
-  };
-  const load = async () => {
-    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset, sort: state.sort, dir: state.dir });
-    if (state.q) qs.set("q", state.q);
-    if (state.filter) qs.set(facets.param, state.filter);
-    const r = await api(`/api/sessions/${cur.id}/${kind}?${qs}`);
-    document.getElementById("t-rows").innerHTML = r.rows.map((row) => `<tr>${cols.map((c) => `<td>${c.c(row)}</td>`).join("")}</tr>`).join("")
-      || `<tr><td colspan="${cols.length}" class="muted has-text-centered p-4">nothing matches</td></tr>`;
-    const from = r.total ? r.offset + 1 : 0, to = Math.min(r.offset + r.limit, r.total);
-    document.getElementById("t-info").textContent = `${num(from)}–${num(to)} of ${num(r.total)}`;
-    document.getElementById("t-prev").disabled = r.offset <= 0;
-    document.getElementById("t-next").disabled = to >= r.total;
-    state.total = r.total;
-  };
-  document.getElementById("t-q").oninput = debounce((e) => { state.q = e.target.value.trim(); state.offset = 0; load(); });
-  document.getElementById("t-prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); load(); };
-  document.getElementById("t-next").onclick = () => { state.offset += state.limit; load(); };
-  b.querySelectorAll("#t-facets .tag").forEach((t) => (t.onclick = () => {
-    state.filter = state.filter === t.dataset.v ? "" : t.dataset.v; state.offset = 0;
-    b.querySelectorAll("#t-facets .tag").forEach((x) => x.classList.toggle("active", x.dataset.v === state.filter && state.filter));
-    load();
+// ---- attack paths: each recorded chain as a numbered stepper ending in its impact,
+// with the hypotheses it builds on named, not just referenced by id.
+async function renderPaths(b) {
+  b.innerHTML = `<p class="muted">Loading…</p>`;
+  const { chains, hypotheses } = await api(`/api/sessions/${cur.id}/chains`);
+  if (!chains.length) {
+    b.innerHTML = emptyState(I.route, "No attack paths yet", "When the agent strings findings together into one route to impact, the path shows here step by step.");
+    return;
+  }
+  const openIdx = cur.opts.open ?? 0;
+  b.innerHTML = chains.map((c, i) => {
+    const steps = JSON.parse(c.steps_json || "[]");
+    const links = JSON.parse(c.hypothesis_ids_json || "[]");
+    return `<section class="path ${i === openIdx ? "open" : ""}">
+      <div class="path-head" tabindex="0" role="button" aria-expanded="${i === openIdx}">
+        <span class="path-idx">PATH ${i + 1}</span>
+        <div style="min-width:0"><div class="path-impact">${esc(c.impact || "Attack path")}</div>
+          <div class="path-meta">${plural(steps.length, "step")} · ${plural(links.length, "linked hypothesis", "linked hypotheses")} · recorded ${rel(c.created_at)}</div></div>
+        <span class="chev" aria-hidden="true">▶</span>
+      </div>
+      <div class="path-body">
+        <ol class="steps">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}<li class="impact">${esc(c.impact || "Impact")}</li></ol>
+        ${links.length ? `<p class="sec-h">Built on</p><div class="links">${links.map((id) => {
+          const h = hypotheses[id];
+          return h ? `<span class="hlink">${statusPill(h.status)}<span class="t">${esc(h.title)}</span></span>` : `<span class="hlink mono">${esc(id)}</span>`;
+        }).join("")}</div>` : ""}
+      </div></section>`;
+  }).join("");
+  b.querySelectorAll(".path-head").forEach((h) => {
+    h.onclick = () => { const p = h.parentElement; p.classList.toggle("open"); h.setAttribute("aria-expanded", p.classList.contains("open")); };
+    h.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); h.onclick(); } };
+  });
+}
+
+// ---- evidence: screenshots the agent attached. Click one to view it full width.
+async function renderEvidence(b) {
+  cur.shots = null;
+  const shots = await shotsFor();
+  if (!shots.length) {
+    b.innerHTML = emptyState(I.image, "No screenshots yet", "The agent attaches browser screenshots as proof while it works. They collect here and on the hypothesis they support.");
+    return;
+  }
+  b.innerHTML = `<div class="shots">${shots.map((s) => `
+    <figure class="shot">
+      <button aria-label="Enlarge screenshot"><img loading="lazy" src="/api/sessions/${esc(encodeURIComponent(cur.id))}/screenshots/${esc(encodeURIComponent(s.id))}" alt="${esc(s.caption || "screenshot")}"></button>
+      <figcaption class="cap break">${esc(s.caption || s.file || "Screenshot")}<span class="muted">${esc(stamp(s.created_at))}</span></figcaption>
+    </figure>`).join("")}</div>`;
+  b.querySelectorAll(".shot button").forEach((btn) => (btn.onclick = () => {
+    const f = btn.parentElement; f.classList.toggle("big");
+    btn.setAttribute("aria-label", f.classList.contains("big") ? "Shrink screenshot" : "Enlarge screenshot");
+    if (f.classList.contains("big")) f.scrollIntoView({ block: "nearest" });
   }));
-  paintHead();
-  load();
-}
-const findingsCols = [
-  { h: "Sev", sort: "severity", dir: "desc", c: (r) => severityTag(r.severity) },
-  { h: "Detail", sort: "detail", dir: "asc", c: (r) => esc(r.detail) },
-  { h: "When", sort: "created", dir: "desc", c: (r) => new Date(r.created_at).toLocaleTimeString() },
-];
-const assetCols = [
-  { h: "Kind", sort: "kind", dir: "asc", c: (r) => `<span class="tag is-light">${esc(r.kind)}</span>` },
-  { h: "Value", sort: "value", dir: "asc", c: (r) => `<span class="url">${esc(r.value)}</span>` },
-];
-function severityFacets() {
-  const c = cur.counts.findingsBySeverity || {};
-  const f = ["critical", "high", "medium", "low", "info"].map((s) => ({ v: s, label: s, cls: "sev-" + s, count: c[s] || 0 }));
-  f.param = "severity"; return f;
-}
-function kindFacets() {
-  const c = cur.counts.assetsByKind || {};
-  const f = ["endpoint", "host", "url", "param"].map((k) => ({ v: k, label: k, cls: "is-light", count: c[k] || 0 }));
-  f.param = "kind"; return f;
 }
 
-// ---- chains: each attack chain is its own panel. The header states the impact;
-// click to expand the ordered steps and the hypotheses it links (no popups).
-async function renderChains(b) {
-  const rows = await api(`/api/sessions/${cur.id}/chains`);
-  b.innerHTML = `<p class="muted mb-3">${rows.length
-    ? `${num(rows.length)} chain${rows.length > 1 ? "s" : ""} — click one to see how it's built.`
-    : "No chains yet. A chain appears when the agent strings findings into one path to impact."}</p>
-    <div id="ch-list">${rows.map(chainPanel).join("")}</div>`;
-  b.querySelectorAll(".hpanel-head").forEach((head) => (head.onclick = () => head.parentElement.classList.toggle("open")));
-}
-function chainPanel(c, i) {
-  const steps = JSON.parse(c.steps_json || "[]");
-  const links = JSON.parse(c.hypothesis_ids_json || "[]");
-  return `<div class="hpanel chain" data-id="${c.id}">
-    <div class="hpanel-head">
-      <span class="chev">▸</span>
-      <span class="tag is-danger is-light">chain ${i + 1}</span>
-      <div class="hp-main"><div class="hp-title">${esc(c.impact) || "chain"}</div>
-        <div class="hp-peek">${num(steps.length)} step${steps.length === 1 ? "" : "s"}${links.length ? ` · ${num(links.length)} hypothesis link${links.length === 1 ? "" : "s"}` : ""}</div></div>
-    </div>
-    <div class="hpanel-body">
-      <p class="hp-label">Steps</p>
-      ${steps.length ? `<ol class="steps">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : `<p class="muted">no steps recorded</p>`}
-      ${links.length ? `<p class="hp-label mt-3">Linked hypotheses</p>
-        <p class="mono" style="font-size:.72rem">${links.map(esc).join("<br>")}</p>` : ""}
-    </div>
-  </div>`;
-}
-
+// ---- activity: the readable event stream, newest first, live.
 async function renderActivity(b) {
   b.innerHTML = `
-    <div class="is-flex is-align-items-center mb-3" style="gap:.75rem">
-      <span class="muted">Full transcript is logged for later analysis.</span>
-      <a class="button is-small" href="/api/sessions/${cur.id}/log.jsonl">Download log (.jsonl)</a>
-      <a class="button is-small is-light" href="/api/sessions/${cur.id}/export.json">Export all (.json)</a>
+    <div class="toolbar">
+      <span class="muted">The full transcript (tool input and output, reasoning, usage) is kept in the session log.</span>
+      <span class="grow"></span>
+      <a class="btn btn-sm" href="/api/sessions/${esc(encodeURIComponent(cur.id))}/log.jsonl">${I.download} Log (.jsonl)</a>
+      <a class="btn btn-sm" href="/api/sessions/${esc(encodeURIComponent(cur.id))}/export.json">${I.download} Export (.json)</a>
     </div>
-    <div class="rows-wrap"><table class="table is-fullwidth"><tbody id="act"></tbody></table></div>`;
+    <section class="card"><ul class="feed" id="act"></ul></section>`;
   let cursor = 0;
-  const load = async () => {
-    const rows = await api(`/api/sessions/${cur.id}/events?after=${cursor}`);
-    if (!rows.length && cursor) return;
-    const body = document.getElementById("act"); if (!body) return;
-    if (!cursor) body.innerHTML = "";
-    for (const e of rows) {
-      cursor = Math.max(cursor, e.id);
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td class="muted" style="width:90px">${new Date(e.ts).toLocaleTimeString()}</td>
-        <td><span class="tag is-light">${esc(e.type)}</span></td>
-        <td class="mono" style="font-size:.75rem">${esc(JSON.stringify(JSON.parse(e.payload_json)).slice(0, 160))}</td>`;
-      body.prepend(tr);
-    }
-  };
-  liveRefresh = debounce(load, 400);
-  load();
+  const first = await api(`/api/sessions/${cur.id}/events?tail=200`);
+  const ul = $("act"); if (!ul) return;
+  ul.innerHTML = first.length ? first.slice().reverse().map(feedItem).join("") : `<li><span></span><span class="what muted">No activity yet.</span></li>`;
+  cursor = first.reduce((m, e) => Math.max(m, e.id), 0);
+  liveRefresh = debounce(async () => {
+    const rows = await api(`/api/sessions/${cur.id}/events?after=${cursor}`).catch(() => []);
+    const el = $("act"); if (!el || !rows.length) return;
+    if (!cursor) el.innerHTML = "";
+    for (const e of rows) { cursor = Math.max(cursor, e.id); el.insertAdjacentHTML("afterbegin", feedItem(e)); }
+    while (el.children.length > 400) el.lastElementChild.remove();
+  }, 400);
 }
-
-// ---------------- bits ----------------
-function statusTag(s) { return `<span class="tag st-${s}">${esc(s)}</span>`; }
-function severityTag(s) { return `<span class="tag sev-${s}">${esc(s)}</span>`; }

@@ -99,7 +99,10 @@ const server = Bun.serve({
         });
       }
 
-      if (p === "/api/sessions" && req.method === "GET") return json(store.listSessions());
+      if (p === "/api/sessions" && req.method === "GET") {
+        const sums = store.sessionSummaries();
+        return json(store.listSessions().map((s) => ({ ...s, summary: sums[s.id] ?? { sev: {}, hyp: 0, confirmed: 0, assets: 0 } })));
+      }
 
       // ---- profiles: preconfigured provider/model + key + MCP ----
       // The key lives in the secrets table, never on the row — list only reports whether
@@ -157,6 +160,19 @@ const server = Bun.serve({
         });
       }
 
+      // Screenshot bytes. Only files the recorder registered for this session, and only
+      // image types, so a stored path can't be used to read anything else off disk.
+      const sm = p.match(/^\/api\/sessions\/([^/]+)\/screenshots\/([^/]+)$/);
+      if (sm && req.method === "GET") {
+        const shot = store.getScreenshot(sm[1]!, sm[2]!);
+        const ext = shot?.path.toLowerCase().match(/\.(png|jpe?g|webp|gif)$/)?.[1];
+        if (!shot || !ext) return bad("no such screenshot", 404);
+        const file = Bun.file(shot.path);
+        if (!(await file.exists())) return bad("screenshot file is gone", 404);
+        const type = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : `image/${ext}`;
+        return new Response(file, { headers: { "content-type": type, "cache-control": "private, max-age=3600" } });
+      }
+
       if (p === "/api/sessions" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;
         if (!b.title || !b.goalText) return bad("title and goalText are required");
@@ -164,8 +180,8 @@ const server = Bun.serve({
         // A profile supplies the endpoint, model, MCP and (via the secrets table) the
         // key; the form may still override the endpoint/model. The key is never echoed.
         const prof = b.profileId ? store.getProfile(String(b.profileId)) : null;
-        const baseUrl = (b.baseUrl ?? prof?.base_url ?? "").trim();
-        const model = (b.model ?? prof?.model ?? "").trim();
+        const baseUrl = String(b.baseUrl || prof?.base_url || "").trim();
+        const model = String(b.model || prof?.model || "").trim();
         const mcp = b.mcp != null ? normalizeMcp(b.mcp) : (prof ? normalizeMcp(JSON.parse(prof.mcp_json || "[]")) : []);
         const context = typeof b.context === "string" ? b.context.slice(0, 20000) : "";
         // config_json never stores the API key — only non-secret shape.
@@ -192,11 +208,19 @@ const server = Bun.serve({
         if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));
         if (sub === "findings" && req.method === "GET") return json(store.queryFindings(id, pageParams(u)));
         if (sub === "assets" && req.method === "GET") return json(store.queryAssets(id, pageParams(u)));
-        if (sub === "chains" && req.method === "GET") return json(store.boardOf(id).chains);
+        if (sub === "chains" && req.method === "GET") {
+          const chains = store.boardOf(id).chains as any[];
+          const ids = [...new Set(chains.flatMap((c) => JSON.parse(c.hypothesis_ids_json || "[]") as string[]))];
+          return json({ chains, hypotheses: store.hypothesisTitles(id, ids) });
+        }
         if (sub === "events" && req.method === "GET") {
+          const tail = Number(u.searchParams.get("tail") ?? 0);
+          if (tail > 0) return json(store.eventsTail(id, tail));
           const after = Number(u.searchParams.get("after") ?? 0);
           return json(store.eventsSince(id, after, 200));
         }
+        if (sub === "screenshots" && req.method === "GET")
+          return json(store.listScreenshots(id).map(({ path, ...r }) => ({ ...r, file: path.split("/").pop() })));
 
         if (sub === "scope" && req.method === "PATCH") {
           const b = await req.json().catch(() => ({})) as any;
@@ -221,7 +245,7 @@ const server = Bun.serve({
             await start(id);
             return json({ ok: true });
           } catch (e: any) {
-            return bad(`cannot start agent: ${e?.message ?? e}. Configure a model/provider first.`, 503);
+            return bad(`cannot start the agent: ${e?.message ?? e}`, 503);
           }
         }
         if (sub === "stop" && req.method === "POST") {
@@ -239,12 +263,12 @@ const server = Bun.serve({
               let lastSig = "";
               const tick = () => {
                 const sess = store.getSession(id);
-                const ev = store.eventsSince(id, 0, 1); // cheap existence; real cursor handled client-side
+                const lastEvent = store.lastEventId(id); // new activity alone (a tool call) must reach the feed too
                 const c = store.counts(id);
-                const sig = JSON.stringify({ st: sess?.status, cost: sess?.cost_usd, c });
+                const sig = JSON.stringify({ st: sess?.status, cost: sess?.cost_usd, steps: sess?.steps, lastEvent, c });
                 if (sig !== lastSig) {
                   lastSig = sig;
-                  ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ session: sess, counts: c })}\n\n`));
+                  ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ session: sess, counts: c, lastEvent })}\n\n`));
                 }
               };
               tick();
@@ -289,15 +313,15 @@ function seedDemo(id: string, n: number) {
   }
   if (confirmed.length) {
     store.recordChain({ sessionId: id, hypothesisIds: confirmed.slice(0, 2),
-      steps: ["Enumerate /users?id= and observe no ownership check (IDOR)",
-              "Harvest another user's session token from the returned profile",
-              "Replay token against /admin — role check trusts the token only",
-              "Reach the admin export and pull the full customer table"],
-      impact: "Account takeover → full customer data export" });
+      steps: ["Request /users?id= for another account and get it back (no ownership check)",
+              "The returned profile includes fields the caller should not see",
+              "The /admin role check accepts what that profile exposes",
+              "The admin export becomes reachable from a normal account"],
+      impact: "Demo chain: normal account reaches the admin export" });
     store.recordChain({ sessionId: id, hypothesisIds: confirmed.slice(0, 1),
-      steps: ["Reflected XSS on /search?q=", "Steal the session cookie of a logged-in admin",
-              "Pivot to /admin with the stolen cookie"],
-      impact: "Stored session theft of an admin user" });
+      steps: ["Input on /search?q= is reflected without encoding",
+              "The reflection renders in an admin's browser", "Demo step: impact confirmed in the lab"],
+      impact: "Demo chain: reflected input reaches an admin view" });
   }
   store.logEvent(id, "demo.seed", { n });
 }

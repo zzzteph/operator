@@ -157,6 +157,22 @@ export function getSession(id: string): SessionRow | null {
 export function listSessions(): SessionRow[] {
   return open().query(`SELECT * FROM sessions ORDER BY created_at DESC`).all() as SessionRow[];
 }
+/** Per-session roll-up for the sessions table: findings by severity, hypothesis and
+ *  asset totals. Three grouped queries over indexed columns, whatever the row count. */
+export interface SessionSummary { sev: Record<string, number>; hyp: number; confirmed: number; assets: number; }
+export function sessionSummaries(): Record<string, SessionSummary> {
+  const d = open();
+  const out: Record<string, SessionSummary> = {};
+  const get = (id: string) => (out[id] ??= { sev: {}, hyp: 0, confirmed: 0, assets: 0 });
+  for (const r of d.query(`SELECT session_id s, severity k, COUNT(*) n FROM findings GROUP BY session_id, severity`).all() as any[])
+    get(r.s).sev[r.k] = r.n;
+  for (const r of d.query(`SELECT session_id s, COUNT(*) n, SUM(status='confirmed') c FROM hypotheses GROUP BY session_id`).all() as any[]) {
+    get(r.s).hyp = r.n; get(r.s).confirmed = r.c ?? 0;
+  }
+  for (const r of d.query(`SELECT session_id s, COUNT(*) n FROM assets GROUP BY session_id`).all() as any[])
+    get(r.s).assets = r.n;
+  return out;
+}
 
 // ---- recorder writes (also callable by the MCP child) ----
 export function createHypothesis(sessionId: string, title: string, rationale = "", confidence?: number): string {
@@ -299,7 +315,8 @@ export function queryFindings(sessionId: string, pq: PageQuery) {
   const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
   if (pq.severity) { where.push("severity = ?"); p.push(pq.severity); }
   if (pq.q) { where.push("detail LIKE ?"); p.push(`%${pq.q}%`); }
-  return paginate("SELECT * FROM findings", where, p, pq, orderBy(FIND_SORTS, "severity", pq));
+  const base = "SELECT findings.*, (SELECT title FROM hypotheses h WHERE h.id = findings.hypothesis_id) AS hypothesis_title FROM findings";
+  return paginate(base, where, p, pq, orderBy(FIND_SORTS, "severity", pq));
 }
 const ASSET_SORTS: SortDef = {
   value: { expr: "value COLLATE NOCASE", dir: "ASC" },
@@ -327,6 +344,7 @@ export function counts(sessionId: string) {
     findings: one(`SELECT COUNT(*) n FROM findings WHERE session_id=?`),
     assets: one(`SELECT COUNT(*) n FROM assets WHERE session_id=?`),
     chains: one(`SELECT COUNT(*) n FROM chains WHERE session_id=?`),
+    screenshots: one(`SELECT COUNT(*) n FROM screenshots WHERE session_id=?`),
   };
 }
 
@@ -341,6 +359,31 @@ export function boardOf(sessionId: string) {
     screenshots: d.query(`SELECT * FROM screenshots WHERE session_id=? ORDER BY created_at`).all(sessionId),
   };
 }
+/** Highest event id for a session (0 if none) — lets the live stream notice new activity cheaply. */
+export function lastEventId(sessionId: string): number {
+  return ((open().query(`SELECT MAX(id) n FROM events WHERE session_id=?`).get(sessionId) as { n: number | null }).n) ?? 0;
+}
+/** The newest n events, oldest first — the overview's live feed. */
+export function eventsTail(sessionId: string, n = 20) {
+  return open().query(`SELECT * FROM (SELECT * FROM events WHERE session_id=? ORDER BY id DESC LIMIT ?) ORDER BY id`)
+    .all(sessionId, Math.min(Math.max(n, 1), 200));
+}
+/** id → {title,status} for the hypotheses a chain links, so a path reads as words, not ids. */
+export function hypothesisTitles(sessionId: string, ids: string[]): Record<string, { title: string; status: string }> {
+  if (!ids.length) return {};
+  const rows = open().query(`SELECT id, title, status FROM hypotheses WHERE session_id=? AND id IN (${ids.map(() => "?").join(",")})`)
+    .all(sessionId, ...ids) as { id: string; title: string; status: string }[];
+  return Object.fromEntries(rows.map((r) => [r.id, { title: r.title, status: r.status }]));
+}
+export function listScreenshots(sessionId: string) {
+  return open().query(`SELECT * FROM screenshots WHERE session_id=? ORDER BY created_at DESC`).all(sessionId) as
+    { id: string; session_id: string; hypothesis_id: string | null; path: string; caption: string; created_at: number }[];
+}
+export function getScreenshot(sessionId: string, id: string) {
+  return open().query(`SELECT * FROM screenshots WHERE session_id=? AND id=?`).get(sessionId, id) as
+    { id: string; path: string; caption: string } | null;
+}
+
 export function eventsSince(sessionId: string, afterId = 0, limit = 200) {
   return open().query(`SELECT * FROM events WHERE session_id=? AND id>? ORDER BY id LIMIT ?`)
     .all(sessionId, afterId, limit);
