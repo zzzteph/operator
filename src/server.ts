@@ -21,6 +21,7 @@ function pageParams(u: URL): store.PageQuery {
   const g = (k: string) => u.searchParams.get(k) ?? undefined;
   return {
     q: g("q"), status: g("status"), severity: g("severity"), kind: g("kind"),
+    sort: g("sort"), dir: g("dir"),
     limit: g("limit") ? Number(g("limit")) : undefined,
     offset: g("offset") ? Number(g("offset")) : undefined,
   };

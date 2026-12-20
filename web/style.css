@@ -57,6 +57,14 @@ body { background: #fafafa; }
 .facets .tag { cursor:pointer; margin:0 0.25rem 0.25rem 0; }
 .facets .tag.active { outline:2px solid #3273dc; }
 .st-chip { text-decoration:none; }
+
+/* sort controls */
+.sortbar { display:flex; align-items:center; gap:0.4rem; }
+.table th.sortable { cursor:pointer; user-select:none; white-space:nowrap; }
+.table th.sortable:hover { background:#f0f6ff; }
+.table th .arr { color:#b5b5b5; margin-left:0.3rem; font-size:0.8rem; }
+.table th.sorted { color:#3273dc; }
+.table th.sorted .arr { color:#3273dc; }
 .pager { display:flex; align-items:center; gap:0.75rem; }
 .muted { color:#8a8a8a; }
 .cost { font-variant-numeric: tabular-nums; }

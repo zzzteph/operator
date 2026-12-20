@@ -265,8 +265,8 @@ function renderScope() {
 function renderTab() {
   const b = document.getElementById("tab-body");
   if (cur.tab === "hypotheses") return renderHypotheses(b);
-  if (cur.tab === "findings") return renderTable(b, "findings", findingsCols, severityFacets());
-  if (cur.tab === "endpoints") return renderTable(b, "assets", assetCols, kindFacets());
+  if (cur.tab === "findings") return renderTable(b, "findings", findingsCols, severityFacets(), { key: "severity", dir: "desc" });
+  if (cur.tab === "endpoints") return renderTable(b, "assets", assetCols, kindFacets(), { key: "value", dir: "asc" });
   if (cur.tab === "chains") return renderChains(b);
   if (cur.tab === "activity") return renderActivity(b);
 }
@@ -278,12 +278,20 @@ let liveRefresh = () => {};
 // click costs no request and the DOM still holds at most one page of panels.
 const HSTATUS = ["proposed", "testing", "confirmed", "refuted", "abandoned"];
 const expanded = new Set(); // hypothesis ids currently open, kept across live refresh
+const HYP_SORTS = [["confidence", "Confidence"], ["status", "Status"], ["title", "Title"], ["updated", "Updated"], ["created", "Created"]];
 function renderHypotheses(b) {
-  const state = { q: "", status: "", offset: 0, limit: 20 };
+  const state = { q: "", status: "", offset: 0, limit: 20, sort: "confidence", dir: "desc" };
   b.innerHTML = `
     <div class="is-flex is-align-items-center mb-3" style="gap:1rem;flex-wrap:wrap">
-      <input class="input" style="max-width:320px" id="h-q" placeholder="search title or rationale…">
+      <input class="input" style="max-width:280px" id="h-q" placeholder="search title or rationale…">
       <div class="facets" id="h-facets"></div>
+      <div class="sortbar ml-auto">
+        <span class="muted is-size-7">sort</span>
+        <div class="select is-small"><select id="h-sort">
+          ${HYP_SORTS.map(([k, label]) => `<option value="${k}">${label}</option>`).join("")}
+        </select></div>
+        <button class="button is-small" id="h-dir" title="toggle direction"></button>
+      </div>
     </div>
     <div id="h-list"></div>
     <div class="pager mt-3"><button class="button is-small" id="h-prev">‹ Prev</button>
@@ -303,8 +311,12 @@ function renderHypotheses(b) {
       state.status = t.dataset.v; state.offset = 0; load();
     }));
   };
+  const paintDir = () => {
+    const btn = document.getElementById("h-dir"); if (!btn) return;
+    btn.textContent = state.dir === "asc" ? "↑ asc" : "↓ desc";
+  };
   const load = async () => {
-    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset });
+    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset, sort: state.sort, dir: state.dir });
     if (state.q) qs.set("q", state.q);
     if (state.status) qs.set("status", state.status);
     const r = await api(`/api/sessions/${cur.id}/hypotheses?${qs}`);
@@ -325,7 +337,15 @@ function renderHypotheses(b) {
   document.getElementById("h-q").oninput = debounce((e) => { state.q = e.target.value.trim(); state.offset = 0; load(); });
   document.getElementById("h-prev").onclick = () => { state.offset = Math.max(0, state.offset - state.limit); load(); };
   document.getElementById("h-next").onclick = () => { state.offset += state.limit; load(); };
+  document.getElementById("h-sort").onchange = (e) => {
+    state.sort = e.target.value;
+    // default each column to its most useful direction on first pick
+    state.dir = state.sort === "title" ? "asc" : "desc";
+    state.offset = 0; paintDir(); load();
+  };
+  document.getElementById("h-dir").onclick = () => { state.dir = state.dir === "asc" ? "desc" : "asc"; state.offset = 0; paintDir(); load(); };
   liveRefresh = debounce(load, 400);
+  paintDir();
   paintFacets();
   load();
 }
@@ -355,24 +375,40 @@ function hypPanel(h) {
   </div>`;
 }
 
-// ---- generic filtered + paginated table (findings / endpoints) ----
-function renderTable(b, kind, cols, facets) {
-  const state = { q: "", filter: "", offset: 0, limit: 50 };
+// ---- generic filtered + sorted + paginated table (findings / endpoints) ----
+// Columns with a `sort` key are clickable headers: first click sorts by that
+// column (its natural direction), a second click flips the direction. Sorting is
+// server-side, so it orders the whole set, not just the page in the DOM.
+function renderTable(b, kind, cols, facets, defaultSort) {
+  const state = { q: "", filter: "", offset: 0, limit: 50, sort: defaultSort.key, dir: defaultSort.dir };
   b.innerHTML = `
     <div class="is-flex is-align-items-center mb-3" style="gap:1rem;flex-wrap:wrap">
       <input class="input" style="max-width:320px" id="t-q" placeholder="search…">
       <div class="facets" id="t-facets"></div>
     </div>
     <div class="rows-wrap"><table class="table is-fullwidth is-hoverable" style="margin:0">
-      <thead><tr>${cols.map((c) => `<th>${c.h}</th>`).join("")}</tr></thead>
+      <thead id="t-head"></thead>
       <tbody id="t-rows"></tbody></table></div>
     <div class="pager mt-3"><button class="button is-small" id="t-prev">‹ Prev</button>
       <span id="t-info" class="muted"></span>
       <button class="button is-small" id="t-next">Next ›</button></div>`;
   document.getElementById("t-facets").innerHTML = facets.map((f) =>
     `<span class="tag ${f.cls}" data-v="${f.v}">${f.label}${f.count != null ? ` <span class="ml-1 muted">${num(f.count)}</span>` : ""}</span>`).join("");
+  const paintHead = () => {
+    document.getElementById("t-head").innerHTML = `<tr>${cols.map((c, i) => {
+      if (!c.sort) return `<th>${c.h}</th>`;
+      const on = state.sort === c.sort;
+      return `<th class="sortable ${on ? "sorted" : ""}" data-i="${i}">${c.h}<span class="arr">${on ? (state.dir === "asc" ? "↑" : "↓") : "↕"}</span></th>`;
+    }).join("")}</tr>`;
+    document.querySelectorAll("#t-head .sortable").forEach((th) => (th.onclick = () => {
+      const c = cols[+th.dataset.i];
+      if (state.sort === c.sort) state.dir = state.dir === "asc" ? "desc" : "asc";
+      else { state.sort = c.sort; state.dir = c.dir || "desc"; }
+      state.offset = 0; paintHead(); load();
+    }));
+  };
   const load = async () => {
-    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset });
+    const qs = new URLSearchParams({ limit: state.limit, offset: state.offset, sort: state.sort, dir: state.dir });
     if (state.q) qs.set("q", state.q);
     if (state.filter) qs.set(facets.param, state.filter);
     const r = await api(`/api/sessions/${cur.id}/${kind}?${qs}`);
@@ -392,16 +428,17 @@ function renderTable(b, kind, cols, facets) {
     b.querySelectorAll("#t-facets .tag").forEach((x) => x.classList.toggle("active", x.dataset.v === state.filter && state.filter));
     load();
   }));
+  paintHead();
   load();
 }
 const findingsCols = [
-  { h: "Sev", c: (r) => severityTag(r.severity) },
-  { h: "Detail", c: (r) => esc(r.detail) },
-  { h: "When", c: (r) => new Date(r.created_at).toLocaleTimeString() },
+  { h: "Sev", sort: "severity", dir: "desc", c: (r) => severityTag(r.severity) },
+  { h: "Detail", sort: "detail", dir: "asc", c: (r) => esc(r.detail) },
+  { h: "When", sort: "created", dir: "desc", c: (r) => new Date(r.created_at).toLocaleTimeString() },
 ];
 const assetCols = [
-  { h: "Kind", c: (r) => `<span class="tag is-light">${esc(r.kind)}</span>` },
-  { h: "Value", c: (r) => `<span class="url">${esc(r.value)}</span>` },
+  { h: "Kind", sort: "kind", dir: "asc", c: (r) => `<span class="tag is-light">${esc(r.kind)}</span>` },
+  { h: "Value", sort: "value", dir: "asc", c: (r) => `<span class="url">${esc(r.value)}</span>` },
 ];
 function severityFacets() {
   const c = cur.counts.findingsBySeverity || {};

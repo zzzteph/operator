@@ -21,14 +21,27 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # need the previous commit to check the version was bumped
 
       - name: Read and check version
         id: v
         run: |
           v=$(tr -d ' \n' < VERSION)
           echo "version: $v"
+          # single-digit per component, e.g. 0.0.1 … 0.0.9, then 0.1.0
           echo "$v" | grep -Eq '^[0-9]\.[0-9]\.[0-9]$' || {
-            echo "VERSION must be single-digit per component, e.g. 0.0.1"; exit 1; }
+            echo "::error::VERSION must be single-digit per component, e.g. 0.0.1"; exit 1; }
+          # VERSION and src/version.ts must agree (both written by scripts/bump.ts)
+          grep -q "\"$v\"" src/version.ts || {
+            echo "::error::src/version.ts does not match VERSION ($v) — run 'bun run bump'"; exit 1; }
+          # every push to main must bump the version
+          if [ "${{ github.event_name }}" = "push" ] && git rev-parse HEAD~1 >/dev/null 2>&1; then
+            prev=$(git show HEAD~1:VERSION 2>/dev/null | tr -d ' \n' || true)
+            if [ -n "$prev" ] && [ "$prev" = "$v" ]; then
+              echo "::error::VERSION is still $v — bump it with 'bun run bump' before pushing"; exit 1
+            fi
+          fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3

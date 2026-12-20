@@ -214,36 +214,70 @@ export function recordAssets(sessionId: string, items: { kind: string; value: st
 }
 
 // ---- scale-ready filtered + paginated reads (server-side; the UI never holds 10k rows) ----
-export interface PageQuery { q?: string; status?: string; severity?: string; kind?: string; limit?: number; offset?: number; }
+export interface PageQuery { q?: string; status?: string; severity?: string; kind?: string; limit?: number; offset?: number; sort?: string; dir?: string; }
 
-function paginate(baseSql: string, where: string[], params: unknown[], pq: PageQuery) {
+// Sorting is whitelisted per table: the client sends a sort KEY, which we map to
+// a fixed SQL expression here — a raw column name from the request never reaches
+// the query. dir is clamped to ASC/DESC. Each key carries its own default
+// direction so "most useful first" is the natural order (confidence high→low,
+// severity critical→info) before the user touches anything.
+type SortDef = Record<string, { expr: string; dir: "ASC" | "DESC" }>;
+const SEV_RANK = "CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END";
+const STATUS_RANK = "CASE status WHEN 'confirmed' THEN 4 WHEN 'testing' THEN 3 WHEN 'proposed' THEN 2 WHEN 'refuted' THEN 1 WHEN 'abandoned' THEN 0 ELSE -1 END";
+
+function orderBy(sorts: SortDef, defKey: string, pq: PageQuery): string {
+  const key = pq.sort && sorts[pq.sort] ? pq.sort : defKey;
+  const s = sorts[key]!;
+  const dir = String(pq.dir ?? s.dir).toUpperCase() === "ASC" ? "ASC" : "DESC";
+  const tie = key === "created" ? "" : ", created_at DESC"; // stable, predictable paging
+  return `${s.expr} ${dir}${tie}`;
+}
+
+function paginate(baseSql: string, where: string[], params: unknown[], pq: PageQuery, order: string) {
   const d = open();
   const limit = Math.min(Math.max(pq.limit ?? 50, 1), 500);
   const offset = Math.max(pq.offset ?? 0, 0);
   const whereSql = where.length ? " WHERE " + where.join(" AND ") : "";
   const total = (d.query(`SELECT COUNT(*) n FROM (${baseSql}${whereSql})`).get(...params) as { n: number }).n;
-  const rows = d.query(`${baseSql}${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+  const rows = d.query(`${baseSql}${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
     .all(...params, limit, offset);
-  return { total, limit, offset, rows };
+  return { total, limit, offset, rows, sort: pq.sort, dir: pq.dir };
 }
 
+const HYP_SORTS: SortDef = {
+  confidence: { expr: "confidence", dir: "DESC" }, // NULLs sort last on DESC — unscored hypotheses fall to the bottom
+  status: { expr: STATUS_RANK, dir: "DESC" },
+  title: { expr: "title COLLATE NOCASE", dir: "ASC" },
+  updated: { expr: "updated_at", dir: "DESC" },
+  created: { expr: "created_at", dir: "DESC" },
+};
 export function queryHypotheses(sessionId: string, pq: PageQuery) {
   const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
   if (pq.status) { where.push("status = ?"); p.push(pq.status); }
   if (pq.q) { where.push("(title LIKE ? OR rationale LIKE ?)"); p.push(`%${pq.q}%`, `%${pq.q}%`); }
-  return paginate("SELECT * FROM hypotheses", where, p, pq);
+  return paginate("SELECT * FROM hypotheses", where, p, pq, orderBy(HYP_SORTS, "confidence", pq));
 }
+const FIND_SORTS: SortDef = {
+  severity: { expr: SEV_RANK, dir: "DESC" },
+  detail: { expr: "detail COLLATE NOCASE", dir: "ASC" },
+  created: { expr: "created_at", dir: "DESC" },
+};
 export function queryFindings(sessionId: string, pq: PageQuery) {
   const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
   if (pq.severity) { where.push("severity = ?"); p.push(pq.severity); }
   if (pq.q) { where.push("detail LIKE ?"); p.push(`%${pq.q}%`); }
-  return paginate("SELECT * FROM findings", where, p, pq);
+  return paginate("SELECT * FROM findings", where, p, pq, orderBy(FIND_SORTS, "severity", pq));
 }
+const ASSET_SORTS: SortDef = {
+  value: { expr: "value COLLATE NOCASE", dir: "ASC" },
+  kind: { expr: "kind COLLATE NOCASE", dir: "ASC" },
+  created: { expr: "created_at", dir: "DESC" },
+};
 export function queryAssets(sessionId: string, pq: PageQuery) {
   const where = ["session_id = ?"]; const p: unknown[] = [sessionId];
   if (pq.kind) { where.push("kind = ?"); p.push(pq.kind); }
   if (pq.q) { where.push("value LIKE ?"); p.push(`%${pq.q}%`); }
-  return paginate("SELECT * FROM assets", where, p, pq);
+  return paginate("SELECT * FROM assets", where, p, pq, orderBy(ASSET_SORTS, "created", pq));
 }
 
 /** Facet counts for the session — drives the filter chips and the board column badges. */
