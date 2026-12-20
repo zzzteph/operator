@@ -14,6 +14,7 @@ import * as OpenCodeSDK from "@opencode/sdk";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as store from "./store.ts";
+import * as log from "./log.ts";
 import type { ScopeEntry } from "./scope.ts";
 
 interface Running { host: any; abort: AbortController; }
@@ -110,6 +111,11 @@ export async function start(id: string): Promise<void> {
         const e = ev as any;
         if (e?.properties?.sessionID && e.properties.sessionID !== session.id) continue;
         const type: string = e?.type ?? "event";
+        // Full-fidelity transcript for later analysis: the whole opencode stream (tool
+        // commands + their I/O, finished reasoning/text, usage) minus token-by-token noise.
+        if (log.shouldPersist(type)) {
+          log.append(id, { source: "opencode", type, tool: e?.properties?.tool, payload: e?.properties ?? e });
+        }
         if (type === "session.usage.updated" || type === "session.usage.recorded") {
           const cost = Number(e?.properties?.cost ?? e?.properties?.usage?.cost ?? s.cost_usd) || 0;
           const tin = Number(e?.properties?.tokens?.input ?? 0) || 0;

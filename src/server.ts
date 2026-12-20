@@ -6,6 +6,7 @@
  * page it is showing — we never stream thousands of rows down a socket.
  */
 import * as store from "./store.ts";
+import * as log from "./log.ts";
 import { parseScope } from "./scope.ts";
 import { VERSION } from "./version.ts";
 
@@ -50,6 +51,26 @@ const server = Bun.serve({
       if (p === "/api/version") return json({ version: VERSION });
 
       if (p === "/api/sessions" && req.method === "GET") return json(store.listSessions());
+
+      // ---- log / export for later analysis (dotted paths, matched before the generic router) ----
+      const lm = p.match(/^\/api\/sessions\/([^/]+)\/log\.jsonl$/);
+      if (lm && req.method === "GET") {
+        if (!store.getSession(lm[1]!)) return bad("no such session", 404);
+        const file = Bun.file(log.logPath(lm[1]!));
+        const body = (await file.exists()) ? file : "";
+        return new Response(body, {
+          headers: { "content-type": "application/x-ndjson",
+                     "content-disposition": `attachment; filename="${lm[1]}.jsonl"` },
+        });
+      }
+      const xm = p.match(/^\/api\/sessions\/([^/]+)\/export\.json$/);
+      if (xm && req.method === "GET") {
+        if (!store.getSession(xm[1]!)) return bad("no such session", 404);
+        return new Response(JSON.stringify(store.exportAll(xm[1]!), null, 2), {
+          headers: { "content-type": "application/json",
+                     "content-disposition": `attachment; filename="${xm[1]}.json"` },
+        });
+      }
 
       if (p === "/api/sessions" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;

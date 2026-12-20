@@ -5,6 +5,7 @@
  * mode, safe for the orchestrator process and the MCP child to share.
  */
 import { Database } from "bun:sqlite";
+import * as log from "./log.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -167,6 +168,7 @@ export function attachScreenshot(s: { sessionId: string; hypothesisId?: string; 
 export function logEvent(sessionId: string, type: string, payload: unknown, tool?: string) {
   open().query(`INSERT INTO events (session_id,ts,type,tool,payload_json) VALUES (?,?,?,?,?)`)
     .run(sessionId, now(), type, tool ?? null, JSON.stringify(payload ?? {}));
+  log.append(sessionId, { source: "operator", type, tool, payload }); // durable copy for later analysis
 }
 
 /** Batch-insert discovered assets (endpoints/hosts/urls/params), deduped. Built for 10k+ at once. */
@@ -246,4 +248,16 @@ export function boardOf(sessionId: string) {
 export function eventsSince(sessionId: string, afterId = 0, limit = 200) {
   return open().query(`SELECT * FROM events WHERE session_id=? AND id>? ORDER BY id LIMIT ?`)
     .all(sessionId, afterId, limit);
+}
+
+/** Everything about a session, one JSON object — for offline analysis / download. */
+export function exportAll(sessionId: string) {
+  const d = open();
+  const all = (t: string) => d.query(`SELECT * FROM ${t} WHERE session_id=? ORDER BY created_at`).all(sessionId);
+  return {
+    session: getSession(sessionId), counts: counts(sessionId),
+    hypotheses: all("hypotheses"), findings: all("findings"), chains: all("chains"),
+    screenshots: all("screenshots"), assets: all("assets"),
+    events: d.query(`SELECT * FROM events WHERE session_id=? ORDER BY id`).all(sessionId),
+  };
 }

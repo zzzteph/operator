@@ -293,7 +293,13 @@ async function renderChains(b) {
 }
 
 async function renderActivity(b) {
-  b.innerHTML = `<div class="rows-wrap"><table class="table is-fullwidth"><tbody id="act"></tbody></table></div>`;
+  b.innerHTML = `
+    <div class="is-flex is-align-items-center mb-3" style="gap:.75rem">
+      <span class="muted">Full transcript is logged for later analysis.</span>
+      <a class="button is-small" href="/api/sessions/${cur.id}/log.jsonl">Download log (.jsonl)</a>
+      <a class="button is-small is-light" href="/api/sessions/${cur.id}/export.json">Export all (.json)</a>
+    </div>
+    <div class="rows-wrap"><table class="table is-fullwidth"><tbody id="act"></tbody></table></div>`;
   let cursor = 0;
   const load = async () => {
     const rows = await api(`/api/sessions/${cur.id}/events?after=${cursor}`);
