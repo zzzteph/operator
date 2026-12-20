@@ -97,7 +97,7 @@ function ipToInt(ip: string): number | null {
   return ((+m[1]! << 24) >>> 0) + (+m[2]! << 16) + (+m[3]! << 8) + +m[4]!;
 }
 
-function ipInCidr(ip: string, cidr: string): boolean {
+export function ipInCidr(ip: string, cidr: string): boolean {
   const [net, bitsRaw] = cidr.split("/");
   const bits = Number(bitsRaw);
   const a = ipToInt(ip), b = ipToInt(net!);

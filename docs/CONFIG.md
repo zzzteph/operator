@@ -28,6 +28,7 @@ sent to the browser**: the API only ever reports whether a key is set, not its v
 | `OPERATOR_KEY_<sessionId>` | — | Overrides the fallback for one session. Useful if different runs use different accounts. |
 | `DATA_DIR` | `/data` | Base data dir in the container (logs are written under it). |
 | `CHROMIUM_PATH` | `/usr/bin/chromium-browser` | Where the agent's headless Chromium lives (set in the image). |
+| `OPERATOR_HTTP_PROXY` | — | Proxy for the evidence requests operator sends itself (e.g. `http://user:pass@proxy:3128`, or a Burp listener to watch them). Without it the usual `HTTPS_PROXY` / `HTTP_PROXY` and `NO_PROXY` apply. The proxy is used with `CONNECT`, so the target gets exactly the stored request. |
 
 The logs for a session are written next to the database, at
 `<dir of OPERATOR_DB>/logs/<sessionId>.jsonl`, and are downloadable from the

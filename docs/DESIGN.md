@@ -88,7 +88,8 @@ All exposed as **plugin tools** (`Plugin.define`, a server plugin adds tools).
 | --- | --- |
 | `hypothesis.create(title, rationale)` | new hypothesis, status `proposed`, returns id |
 | `hypothesis.update(id, status, evidence, confidence)` | `proposed`→`testing`→`confirmed`/`refuted`/`abandoned`, with a 0–100 confidence |
-| `finding.record(hypothesis_id, severity, detail, request, response)` | confirmed-evidence record |
+| `http_request(url, method, headers, body \| raw)` | operator sends it itself (in scope only) and stores the exact request and response as an exchange; returns its id and the response |
+| `finding.record(hypothesis_id, severity, detail, exchange_ids, impact, reproduce \| command, output)` | confirmed finding; refused unless it cites exchanges, or for non-HTTP gives a command and its verbatim output |
 | `chain.record(hypothesis_ids[], steps, impact)` | an attack chain across hypotheses |
 | `screenshot.attach(hypothesis_id, path, caption)` | Chromium screenshot → Evidence tab + its hypothesis |
 | `note.write(text)` | freeform scratchpad, also its memory |
@@ -237,8 +238,10 @@ browser dialog: details expand in place, edits and confirmations happen inline.
   - **Overview** — findings by severity (click a band to filter), top findings, the
     hypothesis pipeline, attack paths, a live activity feed, scope (edited inline) and
     the run configuration.
-  - **Findings** — server-paged table; a row expands to the detail, the linked
-    hypothesis, and the request/response evidence side by side.
+  - **Findings** — server-paged table; a row expands to the detail, impact, steps to
+    reproduce, the linked hypothesis, and each captured exchange (raw request and response
+    side by side, timing, a copyable curl/nc command to send it again). Evidence the agent
+    pasted itself is labelled as such.
   - **Hypotheses** — one list, status-filtered, searchable, sortable (confidence by
     default); a row expands to the rationale, the evidence lines and its screenshots.
   - **Attack paths** — each chain as a numbered stepper that ends in the impact, with

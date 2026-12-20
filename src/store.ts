@@ -86,6 +86,12 @@ function migrate(d: Database) {
     kind TEXT NOT NULL, value TEXT NOT NULL, meta_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS exchanges (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER, request TEXT NOT NULL, response TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, notes_json TEXT NOT NULL DEFAULT '[]',
+    reproduce TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     ts INTEGER NOT NULL, type TEXT NOT NULL, tool TEXT, payload_json TEXT NOT NULL DEFAULT '{}'
@@ -93,6 +99,7 @@ function migrate(d: Database) {
   CREATE INDEX IF NOT EXISTS idx_hyp_session ON hypotheses(session_id, status);
   CREATE INDEX IF NOT EXISTS idx_find_session ON findings(session_id, severity);
   CREATE INDEX IF NOT EXISTS idx_evt_session ON events(session_id, id);
+  CREATE INDEX IF NOT EXISTS idx_ex_session ON exchanges(session_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_asset_session ON assets(session_id, kind);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_uniq ON assets(session_id, kind, value);
   `);
@@ -102,6 +109,10 @@ function migrate(d: Database) {
   try { d.exec("ALTER TABLE profiles ADD COLUMN price_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'custom'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN verified_at INTEGER"); } catch { /* already present */ }
+  // Findings carry their evidence: exchanges operator captured, or a command and its output.
+  for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT"]) {
+    try { d.exec(`ALTER TABLE findings ADD COLUMN ${col}`); } catch { /* already present */ }
+  }
   // There used to be a session type (bug bounty / CTF). A session is now just a goal and
   // a scope, so the column goes; older databases drop it here.
   try { d.exec("ALTER TABLE sessions DROP COLUMN goal_kind"); } catch { /* already gone */ }
@@ -350,12 +361,35 @@ export function deleteProfile(id: string) {
 }
 export function recordFinding(f: {
   sessionId: string; hypothesisId?: string; severity: Severity; detail: string; request?: string; response?: string;
+  exchangeIds?: string[]; impact?: string; reproduce?: string; command?: string; output?: string;
 }): string {
   const id = uid("find");
-  open().query(`INSERT INTO findings (id,session_id,hypothesis_id,severity,detail,request,response,created_at)
-                VALUES (?,?,?,?,?,?,?,?)`)
-    .run(id, f.sessionId, f.hypothesisId ?? null, f.severity, f.detail, f.request ?? null, f.response ?? null, now());
+  open().query(`INSERT INTO findings (id,session_id,hypothesis_id,severity,detail,request,response,exchange_ids_json,impact,reproduce,command,output,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, f.sessionId, f.hypothesisId ?? null, f.severity, f.detail, f.request ?? null, f.response ?? null,
+         JSON.stringify(f.exchangeIds ?? []), f.impact ?? null, f.reproduce ?? null, f.command ?? null, f.output ?? null, now());
   return id;
+}
+
+export interface ExchangeRow {
+  id: string; session_id: string; method: string; url: string; status: number | null; request: string; response: string;
+  bytes: number; duration_ms: number; notes_json: string; reproduce: string; created_at: number;
+}
+/** An HTTP request operator sent itself, with the exact request text and the response. */
+export function recordExchange(x: {
+  sessionId: string; method: string; url: string; status: number | null; request: string; response: string;
+  bytes: number; durationMs: number; notes: string[]; reproduce: string;
+}): string {
+  const id = uid("ex");
+  open().query(`INSERT INTO exchanges (id,session_id,method,url,status,request,response,bytes,duration_ms,notes_json,reproduce,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, x.sessionId, x.method, x.url, x.status, x.request, x.response, x.bytes, x.durationMs, JSON.stringify(x.notes), x.reproduce, now());
+  return id;
+}
+/** Exchanges of this session with these ids, in the order asked; unknown ids are skipped. */
+export function getExchanges(sessionId: string, ids: string[]): ExchangeRow[] {
+  const q = open().query(`SELECT * FROM exchanges WHERE session_id=? AND id=?`);
+  return ids.map((id) => q.get(sessionId, id) as ExchangeRow | null).filter((x): x is ExchangeRow => !!x);
 }
 export function recordChain(c: { sessionId: string; hypothesisIds: string[]; steps: string[]; impact: string; }): string {
   const id = uid("chain");
@@ -523,7 +557,7 @@ export function exportAll(sessionId: string) {
   return {
     session: getSession(sessionId), counts: counts(sessionId),
     hypotheses: all("hypotheses"), findings: all("findings"), chains: all("chains"),
-    screenshots: all("screenshots"), assets: all("assets"),
+    screenshots: all("screenshots"), assets: all("assets"), exchanges: all("exchanges"),
     events: d.query(`SELECT * FROM events WHERE session_id=? ORDER BY id`).all(sessionId),
   };
 }

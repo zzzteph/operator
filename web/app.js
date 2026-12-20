@@ -1057,7 +1057,8 @@ function describe(e) {
   const short = (x, n = 140) => { const s = typeof x === "string" ? x : JSON.stringify(x); return s.length > n ? s.slice(0, n) + "…" : s; };
   if (t === "hypothesis.create") return ["hyp", `New hypothesis <b>${esc(short(p.title || "", 120))}</b>`];
   if (t === "hypothesis.update") return ["hyp", `Hypothesis ${p.status ? `marked <b>${esc(p.status)}</b>` : "updated"}`];
-  if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}`];
+  if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}${p.exchanges ? ` <span class="muted">· ${plural(p.exchanges, "exchange")} as evidence</span>` : ""}`];
+  if (t === "http.exchange") return ["tool", `<b>${esc(p.method || "HTTP")}</b> <span class="mono">${esc(short(p.url || "", 160))}</span> → <b>${esc(p.status ?? "no answer")}</b>${p.ms != null ? ` <span class="muted">${num(p.ms)} ms · kept as evidence</span>` : ""}`];
   if (t === "chain.record") return ["chain", "Attack path recorded"];
   if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
   if (t === "asset.record") return ["", `${plural(p.count || 0, "asset")} recorded`];
@@ -1092,7 +1093,7 @@ function feedItem(e) {
 
 // ---- generic server-backed table: search, facet filter, sortable headers, pager,
 // optional detail row that expands in place under the clicked row.
-function dataTable(b, { path, cols, facets, facetParam, defaultSort, detail, limit = 50, preset = {}, placeholder = "Search" }) {
+function dataTable(b, { path, cols, facets, facetParam, defaultSort, detail, hydrate, limit = 50, preset = {}, placeholder = "Search" }) {
   const st = { q: "", filter: preset.filter || "", offset: 0, limit, sort: defaultSort.key, dir: defaultSort.dir, open: new Set(preset.open ? [preset.open] : []) };
   b.innerHTML = `
     <div class="toolbar">
@@ -1135,6 +1136,10 @@ function dataTable(b, { path, cols, facets, facetParam, defaultSort, detail, lim
       return `<tr class="${detail ? "row" : ""} ${open ? "open" : ""}" data-id="${esc(row.id)}" ${detail ? `tabindex="0" aria-expanded="${open}"` : ""}>${cols.map((c) => `<td class="${c.cls || ""}${c.hideSm ? " hide-sm" : ""}">${c.c(row)}</td>`).join("")}</tr>`
         + (open ? `<tr class="detail"><td colspan="${cols.length}">${detail(row)}</td></tr>` : "");
     }).join("") || `<tr><td colspan="${cols.length}" class="has-text-centered muted" style="padding:32px">${st.q || st.filter ? "Nothing matches this filter." : "Nothing recorded yet."}</td></tr>`;
+    if (hydrate) {
+      const byId = new Map(r.rows.map((row) => [row.id, row]));
+      body.querySelectorAll("tr.detail").forEach((tr) => { const row = byId.get(tr.previousElementSibling?.dataset.id); if (row) hydrate(row, tr.firstElementChild); });
+    }
     if (detail) body.querySelectorAll("tr.row").forEach((tr) => {
       tr.onclick = () => { st.open.has(tr.dataset.id) ? st.open.delete(tr.dataset.id) : st.open.add(tr.dataset.id); load(); };
       tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tr.onclick(); } };
@@ -1163,22 +1168,97 @@ function renderFindings(b) {
       { h: "Hypothesis", hideSm: true, cls: "nowrap muted", c: (r) => r.hypothesis_title ? `<span class="clip" style="display:inline-block;max-width:260px;vertical-align:bottom">${esc(r.hypothesis_title)}</span>` : "—" },
       { h: "Found", sort: "created", dir: "desc", right: true, hideSm: true, cls: "right nowrap muted", c: (r) => `<span title="${esc(stamp(r.created_at))}">${rel(r.created_at)}</span>` },
     ],
-    detail: (r) => `
-      <p class="sec-h">Finding</p><p class="prose">${esc(r.detail)}</p>
-      <dl class="kv mt-3">
-        <dt>Severity</dt><dd>${sevPill(r.severity)}</dd>
-        <dt>Hypothesis</dt><dd>${r.hypothesis_title ? esc(r.hypothesis_title) : "—"}</dd>
-        <dt>Recorded</dt><dd>${esc(stamp(r.created_at))}</dd>
-        <dt>ID</dt><dd class="mono">${esc(r.id)}</dd>
-      </dl>
-      <p class="sec-h">Evidence</p>
-      ${r.request || r.response ? `<div class="code-pair">
-        <div><p class="help mb-1">Request</p><pre class="code">${esc(r.request || "—")}</pre></div>
-        <div><p class="help mb-1">Response</p><pre class="code">${esc(r.response || "—")}</pre></div></div>`
-        : `<p class="muted">No request or response was captured for this finding.</p>`}`,
+    detail: findingDetail,
+    hydrate: (r, td) => fillExchanges(td, r),
   });
-  liveRefresh = debounce(t.refresh, 800);
+  let seen = cur.counts.findings;
+  liveRefresh = debounce(() => { if (cur.counts.findings !== seen) { seen = cur.counts.findings; t.refresh(); } }, 800);
   return t.done;
+}
+
+// A finding, laid out for someone who has to verify or fix it: what, impact, how to
+// reproduce, then the evidence. Exchanges operator captured itself come first and are
+// marked as such; anything the agent pasted is labelled as the agent's own report.
+function findingDetail(r) {
+  const ex = JSON.parse(r.exchange_ids_json || "[]");
+  const agentHttp = r.request || r.response;
+  const agentCmd = r.command || r.output;
+  return `
+    <p class="sec-h">Finding</p><p class="prose">${esc(r.detail)}</p>
+    ${r.impact ? `<p class="sec-h">Impact</p><p class="prose">${esc(r.impact)}</p>` : ""}
+    ${r.reproduce ? `<p class="sec-h">Steps to reproduce</p><p class="prose">${esc(r.reproduce)}</p>` : ""}
+    <dl class="kv mt-3">
+      <dt>Severity</dt><dd>${sevPill(r.severity)}</dd>
+      <dt>Hypothesis</dt><dd>${r.hypothesis_title ? esc(r.hypothesis_title) : "—"}</dd>
+      <dt>Recorded</dt><dd>${esc(stamp(r.created_at))}</dd>
+      <dt>ID</dt><dd class="mono">${esc(r.id)}</dd>
+    </dl>
+    <p class="sec-h">Evidence</p>
+    ${ex.length ? `<div class="ex-slot" data-ids="${esc(ex.join(","))}"><p class="muted">Loading ${plural(ex.length, "exchange")}…</p></div>` : ""}
+    ${agentCmd ? `<div class="ex">
+      <div class="ex-head"><span class="pill sq">command</span><span class="muted">reported by the agent</span><span class="grow"></span>
+        <button class="btn btn-sm" data-copy="cmd">Copy command</button></div>
+      <div class="code-pair one"><div><p class="help mb-1">Command</p><pre class="code" data-k="cmd">${esc(r.command || "—")}</pre></div>
+        <div><p class="help mb-1">Output</p><pre class="code">${esc(r.output || "—")}</pre></div></div></div>` : ""}
+    ${agentHttp ? `<div class="ex">
+      <div class="ex-head"><span class="pill sq">HTTP</span><span class="muted">pasted by the agent, not captured by operator</span></div>
+      <div class="code-pair"><div><p class="help mb-1">Request</p><pre class="code">${esc(r.request || "—")}</pre></div>
+        <div><p class="help mb-1">Response</p><pre class="code">${esc(r.response || "—")}</pre></div></div></div>` : ""}
+    ${!ex.length && !agentHttp && !agentCmd ? `<p class="muted">No evidence was recorded with this finding.</p>` : ""}`;
+}
+
+const exCache = new Map(); // exchange id → exchange; they never change once recorded
+async function fillExchanges(td, r) {
+  const slot = td.querySelector(".ex-slot");
+  bindCopy(td);
+  if (!slot) return;
+  const ids = slot.dataset.ids.split(",").filter(Boolean);
+  const missing = ids.filter((id) => !exCache.has(id));
+  try {
+    if (missing.length) for (const x of await api(`/api/sessions/${encodeURIComponent(cur.id)}/exchanges?ids=${encodeURIComponent(missing.join(","))}`)) exCache.set(x.id, x);
+  } catch (e) { slot.innerHTML = `<p class="note err">Couldn't load the evidence: ${esc(e.message)}</p>`; return; }
+  if (!slot.isConnected) return;
+  slot.innerHTML = ids.map((id, i) => {
+    const x = exCache.get(id);
+    if (!x) return `<p class="note err">Exchange <span class="mono">${esc(id)}</span> is missing.</p>`;
+    const cls = x.status >= 500 ? "s5" : x.status >= 400 ? "s4" : x.status >= 300 ? "s3" : x.status >= 200 ? "s2" : "";
+    return `<div class="ex">
+      <div class="ex-head">
+        ${ids.length > 1 ? `<span class="ex-n">${i + 1}</span>` : ""}
+        <span class="pill sq mono">${esc(x.method)}</span><span class="url mono" title="${esc(x.url)}">${esc(x.url)}</span>
+        <span class="ex-status ${cls}">${esc(x.status ?? "no status")}</span>
+        <span class="muted nowrap">${num(x.duration_ms)} ms · ${fmtSize(x.bytes)} · ${esc(stamp(x.created_at))}</span>
+        <span class="pill ok-pill" title="operator sent this request itself and stored exactly what went out and what came back">captured by operator</span>
+      </div>
+      <div class="code-pair">
+        <div><div class="help mb-1 ex-cap">Request <button class="btn btn-sm btn-ghost" data-copy="req">Copy</button></div><pre class="code" data-k="req">${esc(x.request)}</pre></div>
+        <div><div class="help mb-1 ex-cap">Response <button class="btn btn-sm btn-ghost" data-copy="res">Copy</button></div><pre class="code" data-k="res">${esc(x.response)}</pre></div>
+      </div>
+      ${x.notes?.length ? `<p class="help mt-1">${esc(x.notes.join(" · "))}</p>` : ""}
+      <div class="help mb-1 mt-2 ex-cap">Send it again <button class="btn btn-sm btn-ghost" data-copy="rep">Copy</button></div>
+      <pre class="code ex-rep" data-k="rep">${esc(x.reproduce)}</pre>
+    </div>`;
+  }).join("");
+  bindCopy(slot);
+}
+const fmtSize = (n) => (n < 1024 ? `${num(n)} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(1)} MiB`);
+
+// Copy buttons copy the text of the matching pre in the same block.
+function bindCopy(root) {
+  root.querySelectorAll("[data-copy]").forEach((btn) => {
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const pre = btn.closest(".ex")?.querySelector(`pre[data-k="${btn.dataset.copy}"]`);
+      if (!pre) return;
+      const text = pre.textContent;
+      let done = false;
+      try { await navigator.clipboard.writeText(text); done = true; } catch {
+        const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select(); try { done = document.execCommand("copy"); } catch {} ta.remove();
+      }
+      const was = btn.textContent; btn.textContent = done ? "Copied" : "Select and copy"; setTimeout(() => (btn.textContent = was), 1400);
+    };
+  });
 }
 function renderEndpoints(b) {
   const kinds = () => Object.keys(cur.counts.assetsByKind || {}).sort();
@@ -1192,7 +1272,8 @@ function renderEndpoints(b) {
       { h: "Seen", sort: "created", dir: "desc", right: true, hideSm: true, cls: "right nowrap muted", c: (r) => rel(r.created_at) },
     ],
   });
-  liveRefresh = debounce(t.refresh, 800);
+  let seen = cur.counts.assets;
+  liveRefresh = debounce(() => { if (cur.counts.assets !== seen) { seen = cur.counts.assets; t.refresh(); } }, 800);
   return t.done;
 }
 

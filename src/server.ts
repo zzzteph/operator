@@ -278,6 +278,11 @@ const server = Bun.serve({
           const after = Number(u.searchParams.get("after") ?? 0);
           return json(store.eventsSince(id, after, 200));
         }
+        // Evidence a finding cites: exchanges by id (?ids=a,b), up to 20 at a time.
+        if (sub === "exchanges" && req.method === "GET") {
+          const ids = (u.searchParams.get("ids") || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 20);
+          return json(store.getExchanges(id, ids).map(({ notes_json, ...x }) => ({ ...x, notes: JSON.parse(notes_json || "[]") })));
+        }
         if (sub === "screenshots" && req.method === "GET")
           return json(store.listScreenshots(id).map(({ path, ...r }) => ({ ...r, file: path.split("/").pop() })));
 

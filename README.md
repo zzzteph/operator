@@ -71,12 +71,28 @@ From there the session page fills in by itself. The overview has the findings by
 worst ones at the top, how many hypotheses are proven or dropped, the attack paths, the scope, and
 a live feed of what the agent is doing. Each of those has its own tab:
 
-- **Findings** open in place to the request and response that prove them.
+- **Findings** open in place to what's wrong, the impact, steps to reproduce, and the evidence:
+  the exact HTTP request and response, each with a curl command that sends it again.
 - **Hypotheses** open to the reasoning, the evidence and any screenshots, sorted by confidence.
 - **Attack paths** read as numbered steps that end in the impact, with the hypotheses they rest on.
 - **Endpoints** is everything it found, searchable and paged.
 - **Evidence** collects the screenshots it took.
 - **Activity** is the step log; the full transcript downloads as JSONL.
+
+### Evidence you can check
+
+A model will happily describe a request it never sent. So operator doesn't take the agent's word
+for it: when the agent wants to prove something, it asks operator to send the request
+(`operator_http_request`), and operator writes it to the socket itself, in scope only, and keeps
+exactly what went out and what came back. A finding has to cite those exchanges. Without them it
+is refused, and the agent is told why — a line like "GET /users/1 OR 1=1 → all user rows" doesn't
+count. For things that aren't HTTP (an open service, a file left lying around) the agent gives the
+exact command and its verbatim output instead, and the finding says it was reported by the agent.
+
+Each captured exchange shows the raw request, the raw response (chunked bodies joined, gzip
+decoded, large bodies kept to the first 256 KiB), timing, and a command that sends it again:
+`curl` for normal requests, `printf … | nc` or `openssl s_client` for hand-written ones with odd
+paths or duplicate headers. Copy, run, see the same thing.
 
 Nothing opens in a pop-up, and you change the scope right on the overview.
 
