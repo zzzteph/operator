@@ -1,9 +1,13 @@
 # universal pentest operator
 
-An AI model run as an autonomous pentester. Give it a scope and a goal; it does the recon,
-the testing and the chaining on its own, and shows its work on one screen — every hypothesis
-it forms, the findings it can prove, the endpoints it finds, the attack chains it builds. Stop
-it any time, run several at once, and watch what each one spends.
+operator isn't a new scanner — it's an orchestrator. It drives the tools you already use
+(nuclei, subfinder, dnsx, httpx, katana, sqlmap, nmap, a headless browser) with an AI model
+deciding what to run, reading the output, forming and testing hypotheses, and chaining what it
+finds. The judgment layer on top of the usual tooling, not magic.
+
+Give it a scope and a goal; it handles the recon, the testing and the chaining on its own and
+shows its work on one screen — every hypothesis, the findings it can prove, the endpoints it
+turns up, the chains it builds. Stop it any time, run several at once, watch what each spends.
 
 Authorized testing only — your own systems, a client engagement with a signed scope, a lab,
 or a CTF. One kind of session for all of them; getting the scope right is on you.
@@ -51,11 +55,14 @@ The first admin is seeded from `OPERATOR_USER` / `OPERATOR_PASSWORD` on a fresh 
 that, an admin manages accounts under **Users** (role `admin` or `user`), and anyone changes
 their own password under **Account**. A `user` runs sessions; only an `admin` manages people.
 
-## Authorization
+## Authorization — and whose fault it is
 
-Only run it against systems you're allowed to test. It runs real scanners and sends real
-traffic to whatever is in scope. Scope is enforced by the agent's instructions, not at the
-network level — keep the list tight.
+Only point it at systems you're allowed to test. operator doesn't invent anything exotic; it
+runs real, well-known tools against the scope you give it, as hard as you let it. So if it
+manages to break into your system, that's on you — either you ran it somewhere you had no
+business running it, or your system really was that exposed. Nothing at the network level
+stops it (scope is just the agent's instructions), so keep the list tight and keep your
+authorization in writing.
 
 ---
 
