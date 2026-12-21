@@ -40,7 +40,8 @@ export function discoveryGuidance(scope: ScopeEntry[]): string[] {
   return [
     ``,
     `This scope names no host to start on — it covers ${covers}, so discovering the live targets is part of the job, not just testing them. First ${find}; record what you find with operator_asset_record.`,
-    `Enumeration is step one, not the finish line. Every live host the scope covers is a full web target: test each one as deeply as a host handed to you by name — crawl it for URLs and endpoints (katana), probe for hidden paths and parameters, map the app, and test its inputs. DNS, takeover and recon findings are where you start, not where you stop; don't let recon stand in for actually testing the web apps behind these hosts. Spread the hosts across subagents so each app gets real depth rather than one shallow pass.`,
+    `But enumeration is scaffolding, not the deliverable. A catalogue of endpoints is worth nothing on its own — the job is to break the apps you find, and the only output that counts is confirmed findings with evidence. Cover every live host the scope covers, but "cover" means actually test it, to a result: fingerprint the stack, then go after authentication and access control, injection, SSRF, business logic, exposed admin and config, and known CVEs for whatever it runs — not a once-over with a scanner. Spend your effort on the apps most likely to break (logins, APIs, admin panels, dev/staging, anything custom), and keep going until each has been tested, not just listed.`,
+    `Don't blast one giant nuclei sweep across hundreds of hosts and call it coverage — that is what produces a thousand tool calls and no findings. Work app by app (parallelise with subagents, one slice each) so every host gets a real, deep pass instead of one shallow scan. Record an endpoint when you're about to test it, not to pad the count. DNS, takeover and recon results are where you start, never where you stop.`,
   ];
 }
 
@@ -103,9 +104,15 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `or call the wait tool. operator caps them at ${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
     `Every subagent stays in this same scope and records through the operator_* tools.`,
     ``,
-    `Think about how to be efficient: don't run everything blindly, reuse what you already found, drop dead leads.`,
-    `Finish only when the goal is covered across the whole scope: then reply with DONE on the first line, followed`,
-    `by your final summary. Stay strictly in scope. Begin.`,
+    `What this run is judged on is confirmed findings with evidence, not activity. A catalogue of endpoints, a pile of`,
+    `scanner output, or hundreds of hosts "looked at" is not a result — if a run records lots of surface and confirms`,
+    `nothing, it has failed. So don't let enumeration become the work: for each live host, actually test it to a result`,
+    `(authentication and access control, injection, SSRF, business logic, exposed admin/config, known CVEs for its stack)`,
+    `and prove what you find through operator_http_request. Record an endpoint when you are about to test it, not to run`,
+    `up the count. Be efficient: don't run everything blindly, reuse what you already found, drop dead leads fast, and`,
+    `spend your time on the apps most likely to break rather than re-scanning ones that clearly won't.`,
+    `Finish only when the goal is covered across the whole scope — every in-scope host actually tested, not merely`,
+    `listed — then reply with DONE on the first line, followed by your final summary. Stay strictly in scope. Begin.`,
   ].join("\n");
 }
 
@@ -123,8 +130,9 @@ export function childBrief(scope: ScopeEntry[]): string {
     SCOPE_RULES,
     `A host you discover is in scope only if an entry here covers it (a *.domain covers its subdomains); call operator_scope_get if unsure.`,
     ``,
-    `Test each host in your slice as deeply as a standalone target: crawl it for URLs and endpoints (katana),`,
-    `probe for hidden paths and parameters, map the app, and test its inputs — don't stop at recon.`,
+    `Test each host in your slice as deeply as a standalone target: fingerprint the stack, then go after authentication`,
+    `and access control, injection, SSRF, business logic, exposed admin/config, and known CVEs — don't stop at recon.`,
+    `Cataloguing endpoints is not the job; confirming and proving issues is. A slice you only enumerated is not done.`,
     `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
     `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
     `operator_hypothesis_create/update, operator_asset_record, operator_note_write. Work only on the slice your`,
@@ -239,16 +247,7 @@ export async function start(id: string): Promise<void> {
       }
     }, 60000);
   }
-  (async () => {
-    try {
-      for await (const ev of host.events.subscribe()) {
-        try { handle(ev); }
-        catch (err) { if (!store.getSession(id)) break; throw err; } // deleted mid-run: nothing left to record into
-      }
-    } catch (err: any) {
-      try { store.logEvent(id, "stream.error", { error: String(err?.message ?? err) }); } catch {}
-    }
-  })();
+  void pumpEvents(id, host.events.subscribe(), handle);
 
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
   host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, mcp.map((m) => m.name).filter((n) => n !== "operator"), cfg.context ?? "") }, { signal: abort.signal })
@@ -287,6 +286,8 @@ export const JOB_DONE = "operator: your background job has finished and its resu
 export const REPEAT_AT = 3;      // the same call this many times (within the last REPEAT_WINDOW) → nudge
 export const REPEAT_WINDOW = 30;
 export const DRIFT_AT = 40;      // this many tool calls without recording anything → nudge
+export const RECON_CHECK = 50;   // tool calls between recon-vs-exploit balance checks
+export const RECON_SPRAY = 80;   // this many new endpoints/hosts catalogued in a window with nothing newly confirmed → nudge toward depth
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
 export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
@@ -312,6 +313,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   const countKind = (k: string) => { let c = 0; for (const j of jobs.values()) if (j.kind === k) c++; return c; };
   let sinceRecord = 0, lastAt = Date.now(), quietAt = 0;
   let recordMark = store.lastRecordId(id); // newest thing the recorder wrote, as of the last drift check
+  let sinceReconCheck = 0, reconAssetMark = -1, reconFindMark = -1, reconConfirmMark = 0; // recon-vs-exploit balance
   let worked = 0;      // tool calls since the agent last ended its turn and was asked to carry on
   let waiting = false; // the agent ended its turn while background jobs were still running
   let ended = false;
@@ -411,6 +413,26 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
             `record what you have learned (operator_hypothesis_update, operator_note_write), drop leads that are going nowhere, ` +
             `and pick the most promising next step.`);
         }
+        // Recon-spiral guard: a window where lots of new surface got catalogued but nothing new was
+        // confirmed means the run is enumerating instead of testing. Coverage is still the aim, but
+        // every host is a target to break, not just to list — steer it from cataloguing back to
+        // exploiting a concrete app. The first window only samples a baseline (marks start at -1).
+        if (++sinceReconCheck >= RECON_CHECK) {
+          sinceReconCheck = 0;
+          const c = store.counts(id);
+          const confirmed = c.hypothesesByStatus.confirmed ?? 0;
+          const progressed = c.findings > reconFindMark || confirmed > reconConfirmMark;
+          if (reconAssetMark >= 0 && c.assets - reconAssetMark >= RECON_SPRAY && !progressed) {
+            const added = c.assets - reconAssetMark;
+            store.logEvent(id, "guard.recon", { newAssets: added, findings: c.findings });
+            act?.steer(String(sid ?? rootSession), `operator: ${added} more endpoints/hosts recorded and nothing new confirmed in that time. ` +
+              `Cataloguing the surface is not the job — breaking the apps on it is, and this run is judged on confirmed findings, not counts. ` +
+              `Stop enumerating now: pick ONE concrete in-scope app from what you have found and test it to a result — authentication and ` +
+              `access control, injection, SSRF, business logic, exposed admin/config, known CVEs for its stack — proving what you find through ` +
+              `operator_http_request, until you confirm or refute it. Only record an endpoint when you are about to test it.`);
+          }
+          reconAssetMark = c.assets; reconFindMark = c.findings; reconConfirmMark = confirmed;
+        }
         break;
       }
       // The engine can stop and wait for a person: a permission it has to ask about, or a
@@ -505,6 +527,51 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
     waitingOn: () => (waiting ? jobLabels() : []),
     dispose: () => { ended = true; clearTimeout(wakeTimer); },
   });
+}
+
+/**
+ * Decide what to do when the engine's event stream ends. The only signals we have are whether
+ * the close was ours (`expected`), the session row, and the error text.
+ * - expected: release()/stop() removed the session from `running` before closing the host, so
+ *   this is our own teardown — e.g. "Transport: OpenCode host is closed" right after a run
+ *   finishes. Stay quiet; the run already logged session.done / session.error.
+ * - no session row: it was deleted mid-run — just free the engine.
+ * - session already in a terminal state: the run is over, the stream is only now catching up —
+ *   free the engine, no error.
+ * - otherwise the engine dropped out from under a live run (crash, killed, OOM). End the run with
+ *   a clear error so it doesn't sit stuck "running", and free the engine.
+ * Exported for tests.
+ */
+export function streamEndAction(
+  expected: boolean,
+  session: { status: string } | null | undefined,
+  message: string,
+): { log: boolean; error?: string; setError: boolean; release: boolean } {
+  if (expected) return { log: false, setError: false, release: false };
+  if (!session || session.status !== "running") return { log: false, setError: false, release: true };
+  const error = `engine stopped: ${message}`;
+  return { log: true, error, setError: true, release: true };
+}
+
+/**
+ * Read the engine's event stream into session state until it ends. A thrown handler error on a
+ * session that still exists is real and propagates; once the session is gone there's nothing left
+ * to record. When the stream itself ends, streamEndAction decides whether it was our own teardown
+ * (stay quiet) or the engine dying under a live run (mark the run errored and free the slot).
+ * Exported for tests.
+ */
+export async function pumpEvents(id: string, events: AsyncIterable<unknown>, handle: (ev: unknown) => void): Promise<void> {
+  try {
+    for await (const ev of events) {
+      try { handle(ev); }
+      catch (err) { if (!store.getSession(id)) break; throw err; } // deleted mid-run: nothing left to record into
+    }
+  } catch (err: any) {
+    const act = streamEndAction(!running.has(id), store.getSession(id), String(err?.message ?? err));
+    if (act.log && act.error) { try { store.logEvent(id, "session.error", { error: act.error }); } catch {} }
+    if (act.setError && act.error) { try { store.setStatus(id, "error", act.error); } catch {} }
+    if (act.release) { try { await release(id); } catch {} }
+  }
 }
 
 // A run that ended on its own: free the engine so the session can be started again.
