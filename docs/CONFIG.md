@@ -109,8 +109,18 @@ One entry per line. Each is read as one of four kinds:
 
 Want a domain and all its subdomains? Write both lines, `example.com` and `*.example.com`.
 A host the agent turns up by itself (DNS, certificates, crawling) is not in scope unless a
-line covers it. A wildcard must sit at the start and cover more than a bare suffix, so
-`*.com` and `a.*.example.com` are refused, and the form tells you which lines it refused.
+line covers it — but a `*.example.com` line *does* cover its subdomains, so anything the
+agent discovers under it is in scope to test. A wildcard must sit at the start and cover
+more than a bare suffix, so `*.com` and `a.*.example.com` are refused, and the form tells
+you which lines it refused.
+
+A `*.` wildcard or a CIDR with no concrete host alongside it means the agent has to find
+the live targets before it can test anything. The briefing makes that explicit: enumerate
+first (subdomains for a wildcard, a host sweep for a CIDR), then treat every live host it
+finds as a full web target and test it as deeply as one you'd named — crawl it for URLs
+and endpoints, map the app, test its inputs. Enumeration and DNS/takeover issues are the
+start, not the whole job; with explicit hosts it skips discovery and goes straight to that
+testing. Give the run more than one host and it splits them across subagents for depth.
 
 Scope is the agent's primary rule: the briefing tells it to touch nothing outside the
 list. You can edit scope mid-run from the session overview. The agent is told to re-read

@@ -24,7 +24,27 @@ const running = new Map<string, Running>();
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
 const DATA = new URL("../data/", import.meta.url).pathname;
 
-function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = [], context = ""): string {
+// When the scope is a wildcard or an IP range, there is no concrete host to start on:
+// finding the live targets is itself part of the job, and each one must then be tested as
+// deeply as a host handed over by name — not left at the DNS/recon level. (With only exact
+// hosts or URLs this is empty, so that path is unchanged.)
+export function discoveryGuidance(scope: ScopeEntry[]): string[] {
+  const wild = scope.some((e) => e.kind === "wildcard");
+  const cidr = scope.some((e) => e.kind === "cidr");
+  if (!wild && !cidr) return [];
+  const find = [
+    wild && "for a *.domain, enumerate its subdomains (subfinder, and the wordlist through dnsx), then resolve and probe them (dnsx, httpx) to see which are live web apps",
+    cidr && "for an IP range, sweep it (nmap, httpx) for live hosts and services",
+  ].filter(Boolean).join("; ");
+  const covers = wild && cidr ? "every subdomain of the wildcard and the IP range" : wild ? "every subdomain of the wildcard" : "the IP range";
+  return [
+    ``,
+    `This scope names no host to start on — it covers ${covers}, so discovering the live targets is part of the job, not just testing them. First ${find}; record what you find with operator_asset_record.`,
+    `Enumeration is step one, not the finish line. Every live host the scope covers is a full web target: test each one as deeply as a host handed to you by name — crawl it for URLs and endpoints (katana), probe for hidden paths and parameters, map the app, and test its inputs. DNS, takeover and recon findings are where you start, not where you stop; don't let recon stand in for actually testing the web apps behind these hosts. Spread the hosts across subagents so each app gets real depth rather than one shallow pass.`,
+  ];
+}
+
+export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = [], context = ""): string {
   const lines = scope.map((e) => `  - ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
   const mcpHint = mcpNames.length
     ? `\nExtra MCP tool servers are attached to this run for you to use: ${mcpNames.join(", ")}.\n`
@@ -40,13 +60,15 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
     `STRICT SCOPE — touch nothing outside this list:`,
     lines || "  (none — nothing is in scope: write a note saying so and finish)",
     SCOPE_RULES,
-    `A host you discover (DNS, certificates, links, enumeration) is not in scope unless this list covers it.`,
+    `A host you discover (DNS, certificates, links, enumeration) is in scope only if an entry here covers it`,
+    `— but a *.domain entry does cover its subdomains, so those are yours to test, not just to list.`,
     `The operator can change the scope while you work. Call operator_scope_get before you touch a host`,
     `you have not touched yet, and follow what it returns.`,
     ``,
     `You have a normal shell and these scanners on PATH: nuclei, subfinder, dnsx, httpx, katana,`,
     `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. Seeded inputs:`,
     `a subdomain wordlist at ${join(DATA, "subdomains.txt")} and a payload set at ${join(DATA, "payloads.json")}.`,
+    ...discoveryGuidance(scope),
     mcpHint,
     ``,
     `Record your work as you go with the operator_* tools — this is required, it is how your work is tracked:`,
@@ -90,7 +112,7 @@ function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] =
 // A freshly spawned subagent starts with only what its caller wrote in its prompt — it never
 // sees the main briefing. operator hands it the scope and the recording rules itself, so a
 // worker in the swarm stays in bounds and records like the main agent.
-function childBrief(scope: ScopeEntry[]): string {
+export function childBrief(scope: ScopeEntry[]): string {
   const lines = scope.map((e) => `  - ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
   return [
     `operator: you are a worker in an authorized, unattended penetration test. Do not ask questions —`,
@@ -99,8 +121,10 @@ function childBrief(scope: ScopeEntry[]): string {
     `STRICT SCOPE — touch nothing outside this list:`,
     lines || "  (nothing in scope)",
     SCOPE_RULES,
-    `A host you discover is not in scope unless this list covers it; call operator_scope_get if unsure.`,
+    `A host you discover is in scope only if an entry here covers it (a *.domain covers its subdomains); call operator_scope_get if unsure.`,
     ``,
+    `Test each host in your slice as deeply as a standalone target: crawl it for URLs and endpoints (katana),`,
+    `probe for hidden paths and parameters, map the app, and test its inputs — don't stop at recon.`,
     `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
     `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
     `operator_hypothesis_create/update, operator_asset_record, operator_note_write. Work only on the slice your`,

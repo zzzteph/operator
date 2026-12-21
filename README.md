@@ -76,7 +76,9 @@ tokens only.
 2. **Scope:** the assets it may touch, one per line. `example.com` is that one host and
    nothing else. `*.example.com` is every subdomain under it, but not `example.com` itself, so
    put both lines in if you want both. IPs, CIDR ranges and URLs work too, so five lab machines
-   are five lines. You can change the list while it runs; the agent re-reads it before it
+   are five lines. Give it a `*.` wildcard (or a CIDR) with no concrete host and it enumerates
+   the live targets itself — subdomains, then the web app on each — rather than waiting for a
+   named host. You can change the list while it runs; the agent re-reads it before it
    touches a host it hasn't touched yet.
 3. **Context** (optional) — creds, test cards, logins the agent may use to reach deeper. Use
    throwaway ones.
