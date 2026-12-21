@@ -1157,6 +1157,7 @@ function describe(e) {
   if (t === "guard.repeat") return ["warn", `<b>Same call ${num(p.times)} times</b> — told the agent to use what it has and change approach <span class="cmd"><span class="mono">${esc(short(p.call || "", 200))}</span></span>`];
   if (t === "guard.drift") return ["warn", `<b>${num(p.calls)} tool calls with nothing recorded</b> — told the agent to take stock and pick the next lead`];
   if (t === "guard.recon") return ["warn", `<b>${num(p.newAssets)} endpoints catalogued, nothing confirmed</b> — told the agent to stop enumerating and exploit a concrete app`];
+  if (t === "guard.unfinished") return ["warn", `<b>Said DONE with ${num(p.proposed)} ${p.proposed === 1 ? "lead" : "leads"} still untested</b> — sent it back to test or abandon each before finishing`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
   if (t === "guard.question") return ["warn", `<b>Asked a question</b>${p.title ? ` “${esc(short(p.title, 200))}”` : ""} — nobody answers during a run; told to decide and carry on`];
   if (t === "guard.quiet") return p.jobs?.length

@@ -301,6 +301,14 @@ export function createHypothesis(sessionId: string, title: string, rationale = "
     .run(id, sessionId, title, rationale, confidence ?? null, now(), now());
   return id;
 }
+/** The agent's own hypotheses still sitting untested ('proposed'). The finish-gate uses these to
+ *  keep a run from ending while leads it opened are unexamined; highest-confidence first. */
+export function openProposed(sessionId: string): { count: number; titles: string[] } {
+  const rows = open().query(
+    `SELECT title FROM hypotheses WHERE session_id=? AND status='proposed' ORDER BY confidence DESC, created_at`,
+  ).all(sessionId) as { title: string }[];
+  return { count: rows.length, titles: rows.map((r) => r.title) };
+}
 export function updateHypothesis(id: string, status?: HypothesisStatus, evidence?: string, confidence?: number) {
   const d = open();
   const row = d.query(`SELECT evidence_json FROM hypotheses WHERE id=?`).get(id) as { evidence_json: string } | null;

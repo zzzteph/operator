@@ -28,5 +28,22 @@ ok("five-point opposite case", b.includes("Argue the") && b.includes("simpler,")
 ok("CVE/version match is not a finding", b.includes("matches a CVE") || b.includes("matching version"));
 ok("zero findings is valid", b.includes("Recording zero") && b.includes("valid, honest outcome"));
 
+// dig into application functionality + the auth-wall / credentials lever
+ok("dig into what the app does", b.includes("Dig into what the application does"));
+ok("names auth-gate mechanisms incl DigiD/SAML", b.includes("DigiD") && b.includes("SAML"));
+ok("uses credentials from context to log in", b.includes("log in") && b.includes("real features"));
+ok("records 'needs credentials' instead of skipping", b.includes("needs credentials"));
+
+// web search is off; subagents get a cluster of applications
+ok("tells the agent there is no web search", b.includes("no web-search tool"));
+ok("subagent gets a cluster of applications", b.includes("a cluster of related applications"));
+
+// --- wildcard scope: discovery → applications → cluster/batch, ports welcome ---
+const wild = briefing({ goal_text: "g", title: "t" } as any, [{ kind: "wildcard", value: "*.example.com" }]);
+ok("port scanning is welcome", wild.includes("port-scan") && wild.includes("sit on any port"));
+ok("think in applications, not hosts", wild.includes("think in applications, not hosts"));
+ok("cluster the apps and batch them", wild.includes("work a whole cluster as a batch"));
+ok('"cover" means tested, not listed', wild.includes("actually tested to confirmed or refuted"));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

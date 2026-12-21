@@ -39,9 +39,10 @@ export function discoveryGuidance(scope: ScopeEntry[]): string[] {
   const covers = wild && cidr ? "every subdomain of the wildcard and the IP range" : wild ? "every subdomain of the wildcard" : "the IP range";
   return [
     ``,
-    `This scope names no host to start on — it covers ${covers}, so discovering the live targets is part of the job, not just testing them. First ${find}; record what you find with operator_asset_record.`,
-    `But enumeration is scaffolding, not the deliverable. A catalogue of endpoints is worth nothing on its own — the job is to break the apps you find, and the only output that counts is confirmed findings with evidence. Cover every live host the scope covers, but "cover" means actually test it, to a result: fingerprint the stack, then go after authentication and access control, injection, SSRF, business logic, exposed admin and config, and known CVEs for whatever it runs — not a once-over with a scanner. Spend your effort on the apps most likely to break (logins, APIs, admin panels, dev/staging, anything custom), and keep going until each has been tested, not just listed.`,
-    `Don't blast one giant nuclei sweep across hundreds of hosts and call it coverage — that is what produces a thousand tool calls and no findings. Work app by app (parallelise with subagents, one slice each) so every host gets a real, deep pass instead of one shallow scan. Record an endpoint when you're about to test it, not to pad the count. DNS, takeover and recon results are where you start, never where you stop.`,
+    `This scope names no host to start on — it covers ${covers}, so discovering the live targets is part of the job. First ${find}; port-scan and fingerprint services where it helps (nmap, httpx) — an application can sit on any port, not just 80/443. Record what you find with operator_asset_record.`,
+    `Recon maps the surface; it is not the deliverable. Once you know what is live, think in applications, not hosts: fold the hosts, ports and services into the actual applications behind them — a login portal, an API, an admin console, a citizen-services app, a payment flow, a device's management service — and test those. The only output that counts is confirmed findings with evidence; a list of hosts, ports or endpoints is worth nothing on its own.`,
+    `Group the applications into clusters that share a stack, vendor or platform (every TYPO3 site, every Signalen instance, one vendor's payment apps, a family of ASP.NET portals) and work a whole cluster as a batch: fingerprint and map one member, build the test or exploit once, then replay it across every app in the cluster and note where each differs. This is where subagents earn their keep — hand each subagent one cluster, not a random pile of hosts, so a working technique sweeps the group instead of being rediscovered app by app.`,
+    `Don't blast one giant nuclei sweep across hundreds of hosts and call it coverage — that is what produces a thousand tool calls and no findings. Cover every application the scope reaches, but "cover" means actually tested to confirmed or refuted, never just listed.`,
   ];
 }
 
@@ -67,7 +68,8 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `you have not touched yet, and follow what it returns.`,
     ``,
     `You have a normal shell and these scanners on PATH: nuclei, subfinder, dnsx, httpx, katana,`,
-    `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. Seeded inputs:`,
+    `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. There is no web-search tool in`,
+    `this run — rely on these, your own scripts, and what you already know; don't try to search the web. Seeded inputs:`,
     `a subdomain wordlist at ${join(DATA, "subdomains.txt")} and a payload set at ${join(DATA, "payloads.json")}.`,
     ...discoveryGuidance(scope),
     mcpHint,
@@ -118,9 +120,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `still empty: scanners often write only when they find something. Keep request rates and concurrency moderate:`,
     `flooding the network or the local DNS resolver breaks your own connection to the model.`,
     ``,
-    `You can run several subagents in parallel to cover the scope faster (the subagent tool). Give each one its own`,
-    `slice — a group of hosts, or one lead — and the context it needs; they report back on their own, so keep working`,
-    `or call the wait tool. operator caps them at ${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
+    `You can run several subagents in parallel (the subagent tool). Give each one a cluster of related applications to`,
+    `work as a batch — not a random pile of hosts — plus the context it needs; they report back on their own, so keep`,
+    `working or call the wait tool. operator caps them at ${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
     `Every subagent stays in this same scope and records through the operator_* tools.`,
     ``,
     `What this run is judged on is confirmed findings with evidence, not activity. A catalogue of endpoints, a pile of`,
@@ -130,8 +132,21 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `and prove what you find through operator_http_request. Record an endpoint when you are about to test it, not to run`,
     `up the count. Be efficient: don't run everything blindly, reuse what you already found, drop dead leads fast, and`,
     `spend your time on the apps most likely to break rather than re-scanning ones that clearly won't.`,
-    `Finish only when the goal is covered across the whole scope — every in-scope host actually tested, not merely`,
-    `listed — then reply with DONE on the first line, followed by your final summary. Stay strictly in scope. Begin.`,
+    ``,
+    `Dig into what the application does — don't stop at its front door. Most real bugs live in the functionality:`,
+    `authenticated flows, multi-step business logic, object references (IDOR), file handling, state-changing actions —`,
+    `not in a banner or a version string. If credentials, test accounts or cards were given in CONTEXT above, log in`,
+    `and test the real features: access control between accounts, privilege escalation, tampering with actions, logic`,
+    `you can abuse. If an application is gated by a login (DigiD, eHerkenning, SAML, OIDC, a password form) and you`,
+    `have no credentials for it, that is not a dead end — work the pre-auth surface hard first: the login, SSO and`,
+    `password-reset flows themselves (redirect_uri and RelayState abuse, signature and IdP confusion, token and`,
+    `session handling), self-registration, forced-browsing to authenticated endpoints, and any API object you can`,
+    `reach. Only once you have genuinely worked that surface and it is still walled with no credentials given, record`,
+    `it as an outcome — operator_note_write "blocked: <app> needs credentials to test its functionality" and abandon`,
+    `that hypothesis with that reason — so the gap is visible instead of silently skipped.`,
+    ``,
+    `Finish only when the goal is covered across the whole scope — every in-scope application actually tested, not`,
+    `merely listed — then reply with DONE on the first line, followed by your final summary. Stay strictly in scope. Begin.`,
   ].join("\n");
 }
 
@@ -149,8 +164,12 @@ export function childBrief(scope: ScopeEntry[]): string {
     SCOPE_RULES,
     `A host you discover is in scope only if an entry here covers it (a *.domain covers its subdomains); call operator_scope_get if unsure.`,
     ``,
-    `Test each host in your slice as deeply as a standalone target: fingerprint the stack, then go after authentication`,
-    `and access control, injection, SSRF, business logic, exposed admin/config, and known CVEs — don't stop at recon.`,
+    `Your slice is a cluster of related applications. Fingerprint and map one, then work the cluster as a batch: build`,
+    `the test or exploit once and replay it across every app in the group, noting where each one differs. Dig into what`,
+    `each application does — authenticated flows, access control (IDOR), business logic, file handling, state-changing`,
+    `actions — not just its banner; go after injection, SSRF, exposed admin/config, and known CVEs too. Use any`,
+    `credentials from the context to log in and test real features; if an app is login-gated and you have none, work`,
+    `the login/SSO/registration/password-reset surface, then note "blocked: needs credentials" rather than skipping it.`,
     `Cataloguing endpoints is not the job; confirming and proving issues is. A slice you only enumerated is not done.`,
     `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
     `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
@@ -218,6 +237,10 @@ export async function start(id: string): Promise<void> {
       },
     },
     mcp: { servers },
+    // No web-search provider is configured, and the sandbox network wouldn't reach one; left on,
+    // the engine opens a provider-choice form the agent can't answer (nobody is here), so it burns
+    // turns. Off, the agent relies on its own tools and knowledge instead.
+    websearch: false,
     // subagent_depth stays at the engine default; the real limit on a swarm is the live cap
     // operator keeps on how many subagents run at once (MAX_SUBAGENTS).
     permissions: [
@@ -307,11 +330,22 @@ export const REPEAT_WINDOW = 30;
 export const DRIFT_AT = 40;      // this many tool calls without recording anything → nudge
 export const RECON_CHECK = 50;   // tool calls between recon-vs-exploit balance checks
 export const RECON_SPRAY = 80;   // this many new endpoints/hosts catalogued in a window with nothing newly confirmed → nudge toward depth
+export const FINISH_GATE_MAX = 3; // times a DONE is pushed back while hypotheses are still untested, before it's allowed through
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
 export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
 // The agent's own word that it has finished (the briefing asks for DONE on the first line).
 const SAYS_DONE = /^[\s>*_#`]*DONE\b/m;
+// The finish-gate sends this when the agent says DONE while hypotheses it opened are still untested.
+export function unfinishedNudge(count: number, titles: string[]): string {
+  const list = titles.slice(0, 12).map((t) => `  - ${t}`).join("\n");
+  const more = titles.length > 12 ? `\n  …and ${titles.length - 12} more` : "";
+  return `operator: you replied DONE, but ${count} ${count === 1 ? "hypothesis is" : "hypotheses are"} still open ` +
+    `(proposed) and untested:\n${list}${more}\nA run is not finished while your own leads are unexamined. Go through each ` +
+    `one now: either test the application to a result and operator_hypothesis_update it to confirmed or refuted with ` +
+    `evidence, or — if you are deliberately not pursuing it — update it to abandoned with a one-line reason (for a ` +
+    `login-gated app with no credentials, that reason is "needs credentials"). Reply DONE again only once none are left proposed.`;
+}
 
 // Same input regardless of key order; a timeout change doesn't make it a different call.
 function callKey(tool: string, input: unknown): string {
@@ -336,10 +370,25 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let worked = 0;      // tool calls since the agent last ended its turn and was asked to carry on
   let waiting = false; // the agent ended its turn while background jobs were still running
   let ended = false;
+  let finishBlocks = 0; // times the finish-gate has pushed a DONE back for untested hypotheses
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const n = (x: unknown) => Number(x) || 0;
   const finish = () => {
     if (ended) return;
+    // Finish-gate: don't let the run end while the agent's own hypotheses are still untested —
+    // send it back to drive each to a result (or abandon it with a reason). Capped so a stubborn
+    // agent can't be trapped forever; only when there's a way to resume it (unattended continue).
+    if (act?.resume && finishBlocks < FINISH_GATE_MAX) {
+      let open: { count: number; titles: string[] } | undefined;
+      try { open = store.openProposed(id); } catch {}
+      if (open && open.count > 0) {
+        finishBlocks++;
+        waiting = false; clearTimeout(wakeTimer);
+        store.logEvent(id, "guard.unfinished", { proposed: open.count });
+        act.resume(rootSession, unfinishedNudge(open.count, open.titles));
+        return;
+      }
+    }
     ended = true; waiting = false; clearTimeout(wakeTimer);
     store.setStatus(id, "done"); store.logEvent(id, "session.done", {}); onEnd();
   };
