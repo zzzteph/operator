@@ -19,8 +19,8 @@ sent to the browser**: the API only ever reports whether a key is set, not its v
 
 | Variable | Default | What it does |
 |---|---|---|
-| `OPERATOR_USER` | `admin` | Login username. |
-| `OPERATOR_PASSWORD` | `admin` | Login password. While it's left at the default, a warning is printed to the logs at startup — set your own before exposing the port. |
+| `OPERATOR_USER` | `admin` | Username of the first admin, seeded only when the database has no accounts yet. Ignored after that — manage accounts under Users. |
+| `OPERATOR_PASSWORD` | `admin` | Password for that seeded first admin. While the seeded admin still has the default, a warning is printed at startup — change it under Users, or set your own before the first run. See [Authentication](#authentication). |
 | `PORT` | `8080` | Port the web UI and API listen on. |
 | `OPERATOR_DB` | `./operator.db` | SQLite file. Everything — sessions, hypotheses, findings, endpoints, events — lives here. In the container it's `/data/operator.db`. |
 | `OPERATOR_WORK` | `/tmp/operator` | Parent folder for per-session working directories (one per run, where the agent's `opencode.jsonc` is written). In the container it's `/data/work`. |
@@ -61,24 +61,44 @@ internal DNS server, list that one instead.
 
 ## Authentication
 
-operator drives real scanners at real targets, so the UI sits behind a single admin
-login. One user (`OPERATOR_USER`, default `admin`) and a password (`OPERATOR_PASSWORD`).
-If you don't set a password, it's `admin`, and the logs say so on every startup:
+operator drives real scanners at real targets, so the UI sits behind a login.
+
+Accounts live in the database, each with a **role**:
+
+- **admin** — everything a user can do, plus manage accounts under **Users**: create people
+  (admin or user), reset a password, change a role, delete.
+- **user** — run and view sessions and profiles, and change their own password under
+  **Account**. A user can't see or touch other accounts.
+
+The very first admin is seeded from the environment, and only the first time the database
+has no users:
+
+| Variable | Default | |
+| --- | --- | --- |
+| `OPERATOR_USER` | `admin` | Username of the seeded first admin. |
+| `OPERATOR_PASSWORD` | `admin` | Its password. While the seeded admin still has the default `admin`, a warning prints at every startup. |
 
 ```
 ┌─ operator login ───────────────────────────────────────────
 │  user: admin   password: admin (the default)
 │  WARNING: anyone who can reach this port can log in.
-│  Set OPERATOR_PASSWORD before exposing it beyond localhost.
+│  Change it under Users in the UI, or set OPERATOR_PASSWORD
+│  before the first run, before exposing it beyond localhost.
 └────────────────────────────────────────────────────────────
 ```
 
-The UI holds your model API keys and starts real scans, so don't leave the default on
-anything but localhost.
+After that first run, `OPERATOR_USER` / `OPERATOR_PASSWORD` are ignored — accounts are
+managed in the UI. Change the default password straight away (Account → Change your
+password, or Users → Reset password for someone else).
 
-The session is a cookie-held token, kept in memory — restart the server and everyone
-re-logs in. There's no Secure flag, so run it behind HTTPS (or on localhost) if it's
-reachable from anywhere you don't trust.
+Passwords are stored as argon2id hashes (`Bun.password`); the hash never leaves the server,
+and no endpoint returns it. The UI holds your model API keys and starts real scans, so don't
+leave the default password on anything but localhost.
+
+The session is a cookie-held token bound to the account, kept in memory — restart the server
+and everyone re-logs in. Deleting an account or changing its role takes effect on that
+account's next request. There's no Secure flag, so run it behind HTTPS (or on localhost) if
+it's reachable from anywhere you don't trust.
 
 ---
 

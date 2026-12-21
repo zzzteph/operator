@@ -103,6 +103,12 @@ function migrate(d: Database) {
   CREATE INDEX IF NOT EXISTS idx_ex_session ON exchanges(session_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_asset_session ON assets(session_id, kind);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_uniq ON assets(session_id, kind, value);
+  -- Login accounts. Passwords are argon2id hashes (Bun.password); the hash never leaves
+  -- the server (no endpoint returns it). role is 'admin' or 'user'.
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, role TEXT NOT NULL DEFAULT 'user',
+    password_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
   `);
   // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
@@ -150,6 +156,17 @@ function migrate(d: Database) {
     }
     d.exec("PRAGMA user_version = 1");
   }
+
+  // Bootstrap the first account from the environment the first time the database has no
+  // users. After that, accounts live in the users table and are managed under Users in the
+  // UI; OPERATOR_USER / OPERATOR_PASSWORD are read only here, to seed that first admin.
+  if ((d.query("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n === 0) {
+    const t = Date.now();
+    const id = `usr_${t.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    d.query("INSERT INTO users (id,username,role,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+      .run(id, (process.env.OPERATOR_USER || "admin").trim().toLowerCase(), "admin",
+           Bun.password.hashSync(process.env.OPERATOR_PASSWORD || "admin"), t, t);
+  }
 }
 
 // ---- secrets: server-only. value is never serialized to the browser. ----
@@ -169,6 +186,48 @@ export function deleteSecret(ref: string) { open().query(`DELETE FROM secrets WH
 
 const now = () => Date.now();
 export const uid = (p: string) => `${p}_${now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+// ---- users: login accounts with a role. Password hashes stay on the server. ----
+export type UserRole = "admin" | "user";
+export interface UserRow { id: string; username: string; role: UserRole; password_hash: string; created_at: number; updated_at: number; }
+export interface UserPublic { id: string; username: string; role: UserRole; created_at: number; updated_at: number; }
+export const userPublic = (u: UserRow): UserPublic => ({ id: u.id, username: u.username, role: u.role, created_at: u.created_at, updated_at: u.updated_at });
+const normUser = (s: string) => (s ?? "").trim().toLowerCase();
+const asRole = (r: unknown): UserRole => (r === "admin" ? "admin" : "user");
+// A fixed hash to verify against when the user doesn't exist, so a wrong username and a
+// wrong password cost the same time (no username enumeration via timing).
+const DUMMY_HASH = Bun.password.hashSync("operator-dummy-password");
+
+export function listUsers(): UserRow[] {
+  return open().query("SELECT * FROM users ORDER BY (role='admin') DESC, username ASC").all() as UserRow[];
+}
+export function getUser(id: string): UserRow | null { return open().query("SELECT * FROM users WHERE id=?").get(id) as UserRow | null; }
+export function getUserByName(username: string): UserRow | null { return open().query("SELECT * FROM users WHERE username=?").get(normUser(username)) as UserRow | null; }
+export function countUsers(): number { return (open().query("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n; }
+/** Number of admins, optionally not counting one id (to answer "would this leave any admin?"). */
+export function countAdmins(exceptId?: string): number {
+  const q = `SELECT COUNT(*) AS n FROM users WHERE role='admin'${exceptId ? " AND id<>?" : ""}`;
+  return (open().query(q).get(...(exceptId ? [exceptId] : [])) as { n: number }).n;
+}
+export function createUser(u: { username: string; password: string; role: UserRole }): UserRow {
+  const id = uid("usr"), t = now();
+  open().query("INSERT INTO users (id,username,role,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+    .run(id, normUser(u.username), asRole(u.role), Bun.password.hashSync(u.password), t, t);
+  return getUser(id)!;
+}
+export function setUserPassword(id: string, password: string) {
+  open().query("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").run(Bun.password.hashSync(password), now(), id);
+}
+export function setUserRole(id: string, role: UserRole) {
+  open().query("UPDATE users SET role=?, updated_at=? WHERE id=?").run(asRole(role), now(), id);
+}
+export function deleteUser(id: string) { open().query("DELETE FROM users WHERE id=?").run(id); }
+/** Return the user if the password matches, else null. Constant-ish time whether or not the user exists. */
+export function verifyUserPassword(username: string, password: string): UserRow | null {
+  const u = getUserByName(username);
+  const ok = Bun.password.verifySync(password || "", u?.password_hash || DUMMY_HASH);
+  return ok && u ? u : null;
+}
 
 // ---- sessions ----
 export function createSession(s: {

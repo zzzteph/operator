@@ -4,7 +4,7 @@
 // page stays quick whether a session has 10 endpoints or 10,000. Nothing opens a modal
 // or a browser dialog: details expand in place, edits happen inline.
 
-let authed = false, me = "admin", sse = null, cur = null;
+let authed = false, me = "admin", myRole = "user", sse = null, cur = null;
 
 // ---------------- helpers ----------------
 const $ = (id) => document.getElementById(id);
@@ -49,6 +49,9 @@ const I = {
   target: svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.5"/>'),
   route: svg('<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h7"/>'),
   image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
+  user: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>'),
+  users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 20v-1a5 5 0 0 0-3-4.6"/>'),
+  key: svg('<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 3l3 3-2.5 2.5"/>'),
 };
 
 // long feed lines are clamped; a click shows the whole line
@@ -72,10 +75,12 @@ function setShell(on) {
     <a href="#/" data-nav="sessions">${I.sessions}<span>Sessions</span><span class="count" id="nav-count"></span></a>
     <a href="#/new" data-nav="new">${I.plus}<span>New session</span></a>
     <div class="nav-h">Settings</div>
-    <a href="#/profiles" data-nav="profiles">${I.cpu}<span>Profiles</span></a>`;
+    <a href="#/profiles" data-nav="profiles">${I.cpu}<span>Profiles</span></a>
+    <a href="#/account" data-nav="account">${I.user}<span>Account</span></a>
+    ${myRole === "admin" ? `<a href="#/users" data-nav="users">${I.users}<span>Users</span></a>` : ""}`;
   $("side-foot").innerHTML = `
     <span class="avatar" aria-hidden="true">${esc(me.slice(0, 1).toUpperCase())}</span>
-    <div class="who"><b>${esc(me)}</b><span>Signed in</span></div>
+    <div class="who"><b>${esc(me)}</b><span>Signed in${myRole === "admin" ? " · admin" : ""}</span></div>
     <button class="btn btn-ghost btn-sm" id="nav-logout" title="Log out" aria-label="Log out">${I.logout}</button>`;
   $("nav-logout").onclick = async () => { try { await fetch("/api/logout", { method: "POST" }); } catch {} authed = false; showLogin(); };
 }
@@ -100,7 +105,7 @@ function showLogin(msg) {
     <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span> operator</div>
     <form class="card" id="l-form" novalidate><div class="card-body">
       <h1>Sign in</h1>
-      <p class="lead-in">Use the admin account set by <span class="mono">OPERATOR_USER</span> / <span class="mono">OPERATOR_PASSWORD</span>.</p>
+      <p class="lead-in">Sign in with your operator account. The first admin is seeded from <span class="mono">OPERATOR_USER</span> / <span class="mono">OPERATOR_PASSWORD</span>; more accounts are managed under Users.</p>
       <div class="field"><label class="label" for="l-user">Username</label>
         <input class="input" id="l-user" value="admin" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
       <div class="field"><label class="label" for="l-pass">Password</label>
@@ -117,7 +122,7 @@ function showLogin(msg) {
       const r = await fetch("/api/login", json("POST", { user: val("l-user"), password: $("l-pass").value }));
       const b = await r.json().catch(() => ({}));
       if (!r.ok) { err.textContent = b.error || "Sign-in failed"; busy(btn, false); $("l-pass").select(); return; }
-      authed = true; me = b.user || val("l-user"); setShell(true); route();
+      authed = true; me = b.user || val("l-user"); myRole = b.role || "user"; setShell(true); route();
     } catch (ex) { err.textContent = ex.message; busy(btn, false); }
   };
 }
@@ -126,7 +131,7 @@ function showLogin(msg) {
 window.addEventListener("hashchange", () => { if (authed) route(); });
 window.addEventListener("DOMContentLoaded", boot);
 async function boot() {
-  try { const r = await api("/api/me"); me = r.user || me; authed = true; setShell(true); route(); }
+  try { const r = await api("/api/me"); me = r.user || me; myRole = r.role || "user"; authed = true; setShell(true); route(); }
   catch { /* 401 already showed the login screen */ }
 }
 function route() {
@@ -135,6 +140,8 @@ function route() {
   const run = (p) => p.catch((e) => { if (authed) failPage(e); });
   if (h === "/new") return run(newSession());
   if (h === "/profiles") return run(profilesView());
+  if (h === "/account") return run(accountView());
+  if (h === "/users") return run(usersView());
   const m = h.match(/^\/s\/([^/?]+)/);
   if (m) return run(sessionView(decodeURIComponent(m[1])));
   return run(listSessions());
@@ -1575,4 +1582,161 @@ async function renderActivity(b) {
     for (const e of rows) { cursor = Math.max(cursor, e.id); el.insertAdjacentHTML("afterbegin", feedItem(e)); }
     while (el.children.length > 400) el.lastElementChild.remove();
   }, 400);
+}
+
+// ---------------- account (any signed-in user: change your own password) ----------------
+async function accountView() {
+  markNav("account"); page("page narrow");
+  view.innerHTML = `
+  <header class="page-head"><div class="lead">
+    <h1 class="page-title">Account</h1>
+    <p class="page-sub">Signed in as <b>${esc(me)}</b>${myRole === "admin" ? ' <span class="pill admin">admin</span>' : ""}.</p>
+  </div></header>
+  <section class="card" id="pw-card"><div class="card-head"><h2 class="card-title">Change your password</h2></div>
+    <form class="card-body" id="pw-form" novalidate>
+      <div class="field"><label class="label" for="pw-cur">Current password</label>
+        <input class="input mono" id="pw-cur" type="password" autocomplete="current-password"></div>
+      <div class="field"><label class="label" for="pw-new">New password</label>
+        <input class="input mono" id="pw-new" type="password" autocomplete="new-password" placeholder="at least 4 characters"></div>
+      <div class="field"><label class="label" for="pw-new2">Confirm new password</label>
+        <input class="input mono" id="pw-new2" type="password" autocomplete="new-password"></div>
+      <div class="form-actions">
+        <p class="note" id="pw-note" role="status"></p>
+        <button class="btn btn-primary" id="pw-go" type="submit">Update password</button>
+      </div>
+    </form>
+  </section>`;
+  const note = (cls, msg) => { const n = $("pw-note"); n.className = "note " + cls; n.textContent = msg; };
+  $("pw-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const cur = $("pw-cur").value, nw = $("pw-new").value, nw2 = $("pw-new2").value;
+    if (nw.length < 4) return note("err", "The new password must be at least 4 characters.");
+    if (nw !== nw2) return note("err", "The two new-password fields don't match.");
+    const btn = $("pw-go"); busy(btn, true); note("busy", "Updating…");
+    try {
+      await api("/api/account/password", json("POST", { current: cur, next: nw }));
+      note("ok", "Password updated.");
+      $("pw-cur").value = $("pw-new").value = $("pw-new2").value = "";
+    } catch (ex) { note("err", ex.message); }
+    busy(btn, false);
+  };
+}
+
+// ---------------- users (admin only: create / edit / delete accounts) ----------------
+async function usersView() {
+  markNav("users"); page();
+  if (myRole !== "admin") {
+    view.innerHTML = `<header class="page-head"><div class="lead"><h1 class="page-title">Users</h1></div></header>
+      <div class="banner err"><div class="msg"><b>Admins only.</b> Your account can change its own password under <a href="#/account">Account</a>.</div></div>`;
+    return;
+  }
+  view.innerHTML = `
+  <header class="page-head"><div class="lead">
+    <h1 class="page-title">Users</h1>
+    <p class="page-sub">Accounts that can sign in. Admins manage users; a plain user runs sessions and can change only its own password.</p>
+  </div></header>
+  <div class="grid-2">
+    <section class="card"><div class="card-head"><h2 class="card-title">Accounts <span class="n" id="u-n"></span></h2></div>
+      <div class="list" id="u-list"></div></section>
+    <section class="card"><div class="card-head"><h2 class="card-title">New user</h2></div>
+      <form class="card-body" id="u-form" novalidate>
+        <div class="field"><label class="label" for="u-name">Username</label>
+          <input class="input mono" id="u-name" placeholder="alice" autocapitalize="off" spellcheck="false" autocomplete="off"></div>
+        <div class="field"><label class="label" for="u-pass">Password</label>
+          <input class="input mono" id="u-pass" type="password" placeholder="at least 4 characters" autocomplete="new-password"></div>
+        <div class="field"><label class="label" for="u-role">Role</label>
+          <div class="select is-fullwidth"><select id="u-role">
+            <option value="user">user — runs sessions, manages its own account</option>
+            <option value="admin">admin — also manages users</option>
+          </select></div></div>
+        <div class="form-actions">
+          <p class="note" id="u-note" role="status"></p>
+          <button class="btn btn-primary" id="u-go" type="submit">Create user</button>
+        </div>
+      </form>
+    </section>
+  </div>`;
+  const formNote = (cls, msg) => { const n = $("u-note"); n.className = "note " + cls; n.textContent = msg; };
+  const load = async () => {
+    const rows = await api("/api/users");
+    $("u-n").textContent = rows.length ? num(rows.length) : "";
+    const list = $("u-list");
+    list.innerHTML = rows.map((u) => {
+      const self = u.username === me;
+      return `<div class="item" data-id="${esc(u.id)}"><div class="card-body">
+        <div class="is-flex is-justify-content-space-between" style="gap:12px;align-items:flex-start;flex-wrap:wrap">
+          <div style="min-width:0;flex:1 1 200px">
+            <div class="item-title">${esc(u.username)}${self ? ' <span class="muted">(you)</span>' : ""} <span class="pill ${u.role === "admin" ? "admin" : ""}">${esc(u.role)}</span></div>
+            <div class="item-peek">created ${rel(u.created_at)}</div>
+          </div>
+          <div class="actions" style="flex:none">
+            ${self ? `<a class="btn btn-sm" href="#/account">Change my password</a>`
+                   : `<button class="btn btn-sm make">${u.role === "admin" ? "Make user" : "Make admin"}</button>
+                      <button class="btn btn-sm reset">Reset password</button>
+                      <button class="btn btn-sm btn-ghost del">Delete</button>`}
+          </div>
+        </div>
+        <div class="reset-row hidden mt-2">
+          <input class="input mono" type="password" placeholder="new password (min 4)" autocomplete="new-password">
+          <button class="btn btn-sm reset-go">Set</button>
+          <button class="btn btn-sm btn-ghost reset-cancel">Cancel</button>
+        </div>
+        <p class="note mt-2 row-note" role="status"></p>
+      </div></div>`;
+    }).join("") || `<div class="empty"><div class="ico">${I.users}</div><h3>No users</h3></div>`;
+    list.querySelectorAll(".item").forEach((item) => {
+      const u = rows.find((r) => r.id === item.dataset.id);
+      const rn = item.querySelector(".row-note");
+      const rowNote = (cls, msg) => { rn.className = "note mt-2 row-note " + cls; rn.textContent = msg; };
+      const mk = item.querySelector(".make");
+      if (mk) mk.onclick = async () => {
+        busy(mk, true);
+        try { await api(`/api/users/${u.id}`, json("POST", { role: u.role === "admin" ? "user" : "admin" })); await load(); }
+        catch (ex) { rowNote("err", ex.message); busy(mk, false); }
+      };
+      const resetRow = item.querySelector(".reset-row");
+      const resetBtn = item.querySelector(".reset");
+      if (resetBtn) resetBtn.onclick = () => { resetRow.classList.toggle("hidden"); if (!resetRow.classList.contains("hidden")) resetRow.querySelector("input").focus(); };
+      const rc = item.querySelector(".reset-cancel");
+      if (rc) rc.onclick = () => { resetRow.classList.add("hidden"); resetRow.querySelector("input").value = ""; };
+      const rg = item.querySelector(".reset-go");
+      if (rg) rg.onclick = async () => {
+        const pw = resetRow.querySelector("input").value;
+        if (pw.length < 4) return rowNote("err", "At least 4 characters.");
+        busy(rg, true);
+        try {
+          await api(`/api/users/${u.id}`, json("POST", { password: pw }));
+          rowNote("ok", "Password reset."); resetRow.classList.add("hidden"); resetRow.querySelector("input").value = "";
+        } catch (ex) { rowNote("err", ex.message); }
+        busy(rg, false);
+      };
+      const del = item.querySelector(".del");
+      if (del) del.onclick = (e) => {
+        const box = e.currentTarget.parentElement;
+        box.innerHTML = `<span class="help">Delete ${esc(u.username)}?</span>
+          <button class="btn btn-sm btn-danger confirm">Delete user</button>
+          <button class="btn btn-sm keep">Keep</button>`;
+        box.querySelector(".keep").onclick = () => load();
+        box.querySelector(".confirm").onclick = async () => {
+          try { await api(`/api/users/${u.id}`, { method: "DELETE" }); await load(); }
+          catch (ex) { rowNote("err", ex.message); }
+        };
+      };
+    });
+  };
+  await load();
+  $("u-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const username = val("u-name"), password = $("u-pass").value, role = $("u-role").value;
+    if (!username) return formNote("err", "Enter a username.");
+    if (password.length < 4) return formNote("err", "The password must be at least 4 characters.");
+    const btn = $("u-go"); busy(btn, true); formNote("busy", "Creating…");
+    try {
+      await api("/api/users", json("POST", { username, password, role }));
+      formNote("ok", `Created ${username}.`);
+      $("u-name").value = ""; $("u-pass").value = ""; $("u-role").value = "user";
+      await load();
+    } catch (ex) { formNote("err", ex.message); }
+    busy(btn, false);
+  };
 }

@@ -218,7 +218,11 @@ strong { color: var(--text); }
 .pill.st-running, .pill.st-confirmed, .pill.ok { color: var(--c-ok); background: var(--c-ok-bg); border-color: var(--c-ok-bd); }
 .pill.st-refuted { color: var(--c-purple); background: var(--c-purple-bg); border-color: var(--c-purple-bd); }
 .pill.st-abandoned { color: var(--muted); background: transparent; border-color: var(--border-strong); }
+.pill.admin { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 .pill.st-running .dot { animation: pulse 1.6s ease-in-out infinite; }
+/* Users: inline "reset password" row that opens under a user row */
+.reset-row { display: flex; gap: 8px; }
+.reset-row input { flex: 1; min-width: 0; }
 @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(95, 220, 147, 0.6); } 50% { box-shadow: 0 0 0 4px rgba(95, 220, 147, 0); } }
 .pill.mono { font-family: var(--mono); font-size: 11.5px; font-weight: 500; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; }

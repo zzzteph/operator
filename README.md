@@ -25,6 +25,13 @@ Open http://localhost:8080 and sign in as `admin`. If you skip `OPERATOR_PASSWOR
 password is `admin` too, and the logs warn you about it. That's fine on localhost; set a real
 one before the port is reachable from anywhere else.
 
+`OPERATOR_USER` / `OPERATOR_PASSWORD` seed that first admin only the first time the database
+has no accounts. After that, accounts live in the database: an admin manages them under
+**Users** (create people as `admin` or `user`, reset a password, change a role, delete), and
+anyone can change their own password under **Account**. A `user` can run sessions but can't
+touch other accounts; only an `admin` can. Change the default password from the UI, or seed a
+strong one with `OPERATOR_PASSWORD` before the first run.
+
 On a home network, add `--dns 1.1.1.1 --dns 8.8.8.8` to that command. Recon tools resolve
 thousands of names in a burst, and a home router's resolver tends to give up under that load.
 When it does, the agent can't reach the model API either, and the run stalls on retries.

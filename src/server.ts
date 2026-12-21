@@ -92,23 +92,77 @@ const server = Bun.serve({
     try {
       if (p === "/api/login" && req.method === "POST") {
         const b = await req.json().catch(() => ({})) as any;
-        if (!auth.check(String(b.user ?? ""), String(b.password ?? "")))
-          return bad("wrong username or password", 401);
-        const tok = auth.issueToken();
-        return new Response(JSON.stringify({ ok: true, user: auth.username }), {
+        const u = auth.check(String(b.user ?? ""), String(b.password ?? ""));
+        if (!u) return bad("wrong username or password", 401);
+        const tok = auth.issueToken(u.id);
+        return new Response(JSON.stringify({ ok: true, user: u.username, role: u.role }), {
           status: 200, headers: { "content-type": "application/json", "set-cookie": auth.setCookie(tok) },
         });
       }
       if (p === "/api/version") return json({ version: VERSION });
 
-      if (!auth.isAuthed(req)) return bad("auth required", 401);
+      const meU = auth.currentUser(req);
+      if (!meU) return bad("auth required", 401);
+      const adminOnly = () => meU.role === "admin";
 
-      if (p === "/api/me" && req.method === "GET") return json({ user: auth.username });
+      if (p === "/api/me" && req.method === "GET") return json({ user: meU.username, role: meU.role });
       if (p === "/api/logout" && req.method === "POST") {
         const tok = auth.tokenOf(req); if (tok) auth.revoke(tok);
         return new Response(JSON.stringify({ ok: true }), {
           status: 200, headers: { "content-type": "application/json", "set-cookie": auth.clearCookie() },
         });
+      }
+
+      // ---- account: a signed-in user changes their own password (needs the current one) ----
+      if (p === "/api/account/password" && req.method === "POST") {
+        const b = await req.json().catch(() => ({})) as any;
+        if (!store.verifyUserPassword(meU.username, String(b.current ?? ""))) return bad("your current password is wrong", 400);
+        const next = String(b.next ?? "");
+        if (next.length < 4) return bad("the new password must be at least 4 characters", 400);
+        store.setUserPassword(meU.id, next);
+        return json({ ok: true });
+      }
+
+      // ---- users: admin only. A plain user can change only their own password (above). ----
+      if (p === "/api/users") {
+        if (!adminOnly()) return bad("only an admin can manage users", 403);
+        if (req.method === "GET") return json(store.listUsers().map(store.userPublic));
+        if (req.method === "POST") {
+          const b = await req.json().catch(() => ({})) as any;
+          const username = String(b.username ?? "").trim().toLowerCase();
+          const password = String(b.password ?? "");
+          const role = b.role === "admin" ? "admin" : "user";
+          if (!/^[a-z0-9][a-z0-9._@-]{0,63}$/.test(username)) return bad("username: letters, digits and . _ - @, starting with a letter or digit, up to 64 characters", 400);
+          if (password.length < 4) return bad("the password must be at least 4 characters", 400);
+          if (store.getUserByName(username)) return bad("that username is already taken", 409);
+          return json(store.userPublic(store.createUser({ username, password, role })), 201);
+        }
+      }
+      const um = p.match(/^\/api\/users\/([^/]+)$/);
+      if (um) {
+        if (!adminOnly()) return bad("only an admin can manage users", 403);
+        const target = store.getUser(um[1]!);
+        if (!target) return bad("no such user", 404);
+        if (req.method === "POST" || req.method === "PATCH") {
+          const b = await req.json().catch(() => ({})) as any;
+          if (b.role === "admin" || b.role === "user") {
+            if (b.role === "user" && target.role === "admin" && store.countAdmins(target.id) === 0)
+              return bad("this is the last admin — make another user an admin first", 400);
+            store.setUserRole(target.id, b.role);
+          }
+          if (b.password != null) {
+            const pw = String(b.password);
+            if (pw.length < 4) return bad("the password must be at least 4 characters", 400);
+            store.setUserPassword(target.id, pw);
+          }
+          return json(store.userPublic(store.getUser(target.id)!));
+        }
+        if (req.method === "DELETE") {
+          if (target.id === meU.id) return bad("you can't delete the account you're signed in as", 400);
+          if (target.role === "admin" && store.countAdmins(target.id) === 0) return bad("this is the last admin — you can't delete it", 400);
+          store.deleteUser(target.id);
+          return json({ ok: true });
+        }
       }
 
       if (p === "/api/sessions" && req.method === "GET") {

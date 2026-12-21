@@ -209,10 +209,14 @@ than one page — a session with ten thousand endpoints stays as quick as one wi
   so you watch what a run is spending and hit Stop when you've seen enough.
 - **Kill switch.** Stop aborts the session and reaps child processes. (The container
   runs `tini` as PID 1 for reaping.)
-- **Login in front.** A single admin login (user + password from the environment,
-  both `admin` by default, with a startup warning while the default is in use) gates the whole UI and API — the tool drives
-  real scanners, so it should never be open on a shared network. The session is an
-  in-memory token in an HttpOnly cookie.
+- **Login in front.** A login gates the whole UI and API — the tool drives real scanners,
+  so it should never be open on a shared network. Accounts live in the DB with a role
+  (`admin` or `user`); passwords are argon2id hashes (`Bun.password`) that never leave the
+  server. The first admin is seeded from the environment (user + password, both `admin` by
+  default, with a startup warning while the default is in use) only when there are no
+  accounts yet; afterwards an admin manages accounts in the UI and a user can change only
+  its own password. The session is an in-memory token in an HttpOnly cookie, bound to the
+  account.
 - **Secrets.** *Today the session context is passed to the agent as plain text in its
   briefing; the vault below is not built yet.* Planned: context creds/cards/logins live in a per-session **vault**; tools inject
   them by handle at exec time (e.g. the agent says `--role alice`, we substitute the
@@ -232,8 +236,9 @@ session, Profiles, the signed-in user) and one page beside it. On a phone the si
 becomes a top bar and wide tables turn into stacked rows. Nothing uses a modal or a
 browser dialog: details expand in place, edits and confirmations happen inline.
 
-- **Login** — a single admin sign-in gates everything; the SPA shows it whenever the API
-  answers 401.
+- **Login** — a sign-in gates everything; the SPA shows it whenever the API answers 401.
+  Accounts have roles: admins get a **Users** page (create/edit/delete, reset passwords,
+  change roles); everyone gets an **Account** page to change their own password.
 - **Sessions** — totals across all runs (running now, findings by severity, confirmed
   hypotheses, spend), then one table: status, per-severity counts, confirmed/raised,
   spend, created. Filter by status, search, sort any column.
