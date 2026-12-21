@@ -338,6 +338,11 @@ async function newSession() {
   <section class="card step-card">
     <div class="card-head"><span class="step-no">2</span><h2 class="card-title">Target</h2></div>
     <div class="card-body">
+      <div class="bb-trigger">
+        <button type="button" class="btn btn-sm" id="bb-open">${I.search} Start from a bug bounty program</button>
+        <span class="help">Pull a real program's scope and rules from HackerOne, Bugcrowd, Intigriti or YesWeHack.</span>
+      </div>
+      <div id="bb-panel"></div>
       <div class="field"><label class="label" for="f-title">Title</label>
         <input class="input" id="f-title" placeholder="acme external"></div>
       <div class="field"><label class="label" for="f-goal">Goal</label>
@@ -383,6 +388,8 @@ async function newSession() {
   };
   $("f-profile").onchange = pick;
   if (profiles.length === 1) { $("f-profile").value = profiles[0].id; pick(); }
+  bbState = { platform: null, platforms: [], q: "", offset: 0, limit: 25, total: 0 };
+  $("bb-open").onclick = openBugbounty;
   $("f-go").onclick = async () => {
     const err = $("f-err"); err.textContent = "";
     const scope = val("f-scope").split("\n").map((x) => x.trim()).filter(Boolean);
@@ -403,6 +410,144 @@ async function newSession() {
       location.hash = "#/s/" + encodeURIComponent(id);
     } catch (e) { err.textContent = e.message; busy(btn, false); }
   };
+}
+
+// ---------------- bug bounty program picker (inline in the New-session Target card) ----------------
+// Reads the cached public directory (see src/bugbounty.ts). "Fit" is how much of a program's
+// scope operator can actually drive. Importing fills Title, Scope (the testable assets only) and
+// Notes (the program link, rules and the OUT-OF-SCOPE list, so the run honors it).
+let bbState = { platform: null, platforms: [], q: "", offset: 0, limit: 25, total: 0 };
+const BB_KIND_WORD = { host: "host", wildcard: "subdomains", url: "URL", cidr: "IP range", domain: "host" };
+
+async function openBugbounty() {
+  const panel = $("bb-panel");
+  if (panel.dataset.open === "1") { panel.innerHTML = ""; panel.dataset.open = ""; return; }
+  panel.dataset.open = "1";
+  panel.innerHTML = `<div class="bb-wrap"><div class="bb-head"><b>Bug bounty programs</b><span class="spacer"></span>
+    <button type="button" class="btn btn-sm btn-ghost" id="bb-close">Close</button></div>
+    <div class="bb-body" id="bb-body"><p class="muted">Loading platforms…</p></div></div>`;
+  $("bb-close").onclick = () => { panel.innerHTML = ""; panel.dataset.open = ""; };
+  try {
+    const r = await api("/api/bugbounty/platforms");
+    bbState.platforms = r.platforms || [];
+    bbState.platform = (bbState.platforms.find((p) => p.count > 0) || bbState.platforms[0] || {}).platform || null;
+    bbState.q = ""; bbState.offset = 0;
+    renderBBPlatforms();
+  } catch (e) { const b = $("bb-body"); if (b) b.innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+}
+
+function renderBBPlatforms() {
+  const body = $("bb-body"); if (!body) return;
+  const segs = bbState.platforms.map((p) =>
+    `<button type="button" data-p="${esc(p.platform)}" class="${p.platform === bbState.platform ? "on" : ""}">${esc(p.label)} <span class="n">${num(p.count)}</span></button>`).join("");
+  body.innerHTML = `<div class="seg bb-platforms">${segs}</div>
+    <p class="help" id="bb-updated"></p>
+    <div class="field mt-2"><input class="input" id="bb-q" placeholder="Search programs by name…" value="${esc(bbState.q)}" autocomplete="off"></div>
+    <div id="bb-results"><p class="muted">Pick a platform above.</p></div>`;
+  body.querySelectorAll(".bb-platforms button").forEach((b) => (b.onclick = () => {
+    bbState.platform = b.dataset.p; bbState.q = ""; bbState.offset = 0; renderBBPlatforms();
+  }));
+  $("bb-q").oninput = debounce((e) => { bbState.q = e.target.value.trim(); bbState.offset = 0; loadBBPrograms(); });
+  if (bbState.platform) loadBBPrograms();
+}
+
+async function loadBBPrograms() {
+  const box = $("bb-results"); if (!box) return;
+  const sel = bbState.platforms.find((p) => p.platform === bbState.platform);
+  const up = $("bb-updated");
+  if (up && sel) up.innerHTML = `${num(sel.count)} programs · updated ${rel(sel.fetchedAt)}. <b>Fit</b> = how much of the scope operator can drive (web, API, IP). Best-fit first.`;
+  box.innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const qs = new URLSearchParams({ platform: bbState.platform, limit: bbState.limit, offset: bbState.offset });
+    if (bbState.q) qs.set("q", bbState.q);
+    const r = await api("/api/bugbounty/programs?" + qs);
+    bbState.total = r.total;
+    if (!r.rows.length) { box.innerHTML = `<p class="muted">No programs${bbState.q ? ` match “${esc(bbState.q)}”` : " cached yet"}.</p>`; return; }
+    const from = r.total ? r.offset + 1 : 0, to = Math.min(r.offset + r.limit, r.total);
+    box.innerHTML = `<div class="bb-list">${r.rows.map(bbRow).join("")}</div>
+      <div class="bb-pager"><span>${from}–${to} of ${num(r.total)}</span>
+        <button type="button" class="btn btn-sm" id="bb-prev" ${r.offset <= 0 ? "disabled" : ""}>Prev</button>
+        <button type="button" class="btn btn-sm" id="bb-next" ${to >= r.total ? "disabled" : ""}>Next</button></div>`;
+    box.querySelectorAll(".bb-row").forEach((el) => (el.onclick = () => showBBProgram(el.dataset.pid)));
+    $("bb-prev").onclick = () => { bbState.offset = Math.max(0, bbState.offset - bbState.limit); loadBBPrograms(); };
+    $("bb-next").onclick = () => { bbState.offset += bbState.limit; loadBBPrograms(); };
+  } catch (e) { box.innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+}
+
+function bbRow(p) {
+  const pay = p.bounties ? (p.max_payout ? `$${num(p.max_payout)}` : "bounty") : "VDP";
+  return `<button type="button" class="bb-row" data-pid="${esc(p.pid)}">
+    <span class="nm">${esc(p.name)}</span>
+    <span class="pill fit-${esc(p.fit_label)}">${esc(p.fit_label)} fit</span>
+    <span class="meta">${num(p.web_assets)}/${num(p.total_assets)} web</span>
+    <span class="meta">${esc(pay)}</span></button>`;
+}
+
+async function showBBProgram(pid) {
+  const box = $("bb-results"); if (!box) return;
+  box.innerHTML = `<p class="muted">Loading program…</p>`;
+  try {
+    const d = await api(`/api/bugbounty/programs/${encodeURIComponent(bbState.platform)}/${encodeURIComponent(pid)}`);
+    renderBBDetail(d);
+  } catch (e) { box.innerHTML = `<p class="note err">${esc(e.message)}</p>`; }
+}
+
+function renderBBDetail(d) {
+  const box = $("bb-results"); if (!box) return;
+  const inScope = d.inScope || [];
+  const testable = inScope.filter((a) => a.kind);
+  const untestable = inScope.filter((a) => !a.kind);
+  const oos = d.outOfScope || [];
+  const scopeHtml = testable.length
+    ? testable.map((a) => `<div>${esc(a.value)} <span class="muted">${esc(BB_KIND_WORD[a.kind] || a.kind)}</span></div>`).join("")
+    : `<div class="muted">No web/IP targets operator can drive.</div>`;
+  const oosHtml = oos.length ? oos.map((o) => `<div class="oos">− ${esc(o)}</div>`).join("") : `<div class="muted">None listed.</div>`;
+  const reward = d.bounties ? (d.max_payout ? `up to $${num(d.max_payout)}` : "offers bounties") : "disclosure only (VDP)";
+  box.innerHTML = `<div class="bb-detail">
+    <button type="button" class="btn btn-sm btn-ghost" id="bb-back">← All programs</button>
+    <h3 class="bb-title">${esc(d.name)} <span class="pill fit-${esc(d.fit_label)}">${esc(d.fit_label)} fit</span></h3>
+    <p class="help">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.url)}</a> · ` : ""}${reward} · ${num(testable.length)} testable of ${num(d.total_assets)} assets${d.truncated ? ` (+${num(d.truncated)} more not shown)` : ""}</p>
+    ${d.fit_label === "low" ? `<div class="banner info"><div class="msg">Operator can drive little of this program (it's mostly mobile/binary/other assets). You can still import what it can test.</div></div>` : ""}
+    <div class="bb-sect"><h4>In scope — operator can test (${num(testable.length)})</h4><div class="bb-scope">${scopeHtml}</div></div>
+    ${untestable.length ? `<div class="bb-sect"><h4>In scope — not importable (${num(untestable.length)})</h4><div class="bb-scope muted">${untestable.slice(0, 40).map((a) => `<div>${esc(a.raw)} <span>(${esc(a.type)})</span></div>`).join("")}</div></div>` : ""}
+    <div class="bb-sect"><h4>Out of scope (${num(oos.length)})</h4><div class="bb-scope">${oosHtml}</div></div>
+    ${d.rules ? `<div class="bb-sect"><h4>Program notes</h4><div class="bb-rules">${esc(d.rules)}</div></div>` : ""}
+    <div class="form-actions bb-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-primary" id="bb-add" ${testable.length ? "" : "disabled"}>Add to session</button>
+    </div></div>`;
+  $("bb-back").onclick = loadBBPrograms;
+  const add = $("bb-add"); if (add) add.onclick = () => applyBBProgram(d, testable);
+}
+
+function buildBBContext(d, label, untestable) {
+  const L = [`Bug bounty program: ${d.name} (${label})`];
+  if (d.url) L.push(`Program page: ${d.url}`);
+  L.push(`Reward: ${d.bounties ? (d.max_payout ? `bounties up to $${num(d.max_payout)}` : "offers bounties") : "disclosure only (VDP)"}`);
+  L.push("");
+  L.push("This is an authorized bug bounty program. Stay strictly within the in-scope targets in Scope, and follow the program policy on the page above.");
+  if ((d.outOfScope || []).length) { L.push("", "OUT OF SCOPE — do NOT test:"); for (const o of d.outOfScope.slice(0, 80)) L.push(`  - ${o}`); }
+  if (untestable.length) L.push("", `The program also lists ${untestable.length} asset(s) operator can't drive (mobile apps, source, hardware, binaries); they are not part of this run's scope.`);
+  if (d.rules) L.push("", "Program notes:", d.rules);
+  return L.join("\n").slice(0, 19000);
+}
+
+function applyBBProgram(d, testable) {
+  const sel = bbState.platforms.find((p) => p.platform === bbState.platform);
+  const label = sel ? sel.label : bbState.platform;
+  if (!val("f-title")) $("f-title").value = `${d.name} — ${label}`.slice(0, 120);
+  const existing = val("f-scope").split("\n").map((s) => s.trim()).filter(Boolean);
+  const set = new Set(existing), added = [];
+  for (const a of testable) if (!set.has(a.value)) { set.add(a.value); added.push(a.value); }
+  $("f-scope").value = existing.concat(added).join("\n");
+  const ctx = buildBBContext(d, label, (d.inScope || []).filter((a) => !a.kind));
+  const cur = $("f-context").value.trim();
+  $("f-context").value = cur ? ctx + "\n\n---\n\n" + cur : ctx;
+  const panel = $("bb-panel");
+  panel.dataset.open = "";
+  panel.innerHTML = `<div class="banner ok"><div class="msg"><b>Imported ${esc(d.name)}.</b> Added ${num(added.length)} scope entr${added.length === 1 ? "y" : "ies"}, and put the program link, rules and out-of-scope list into the notes below. Review, then Create and start.
+    <button type="button" class="btn btn-sm btn-ghost" id="bb-reopen">Pick another</button></div></div>`;
+  $("bb-reopen").onclick = openBugbounty;
 }
 
 const PROF_SUM_EMPTY = "The profile brings the endpoint, model, key and MCP servers. The key never reaches the browser.";

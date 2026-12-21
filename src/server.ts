@@ -11,6 +11,7 @@ import { LIST_PRICES, PRICES_AS_OF, CNY_PER_USD, listPrice } from "./prices.ts";
 import * as log from "./log.ts";
 import * as auth from "./auth.ts";
 import { badScopeLines, parseScope } from "./scope.ts";
+import * as bb from "./bugbounty.ts";
 import { listModels, verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
 
@@ -180,6 +181,39 @@ const server = Bun.serve({
       }
       // Built-in list prices (USD per 1M tokens) by endpoint host and model, for the profile form.
       if (p === "/api/prices" && req.method === "GET") return json({ asOf: PRICES_AS_OF, cnyPerUsd: CNY_PER_USD, hosts: LIST_PRICES });
+
+      // ---- bug-bounty program picker: a cached public directory to pre-fill a session ----
+      if (p === "/api/bugbounty/platforms" && req.method === "GET") {
+        const meta = Object.fromEntries(store.bbMeta().map((m) => [m.platform, m]));
+        return json({
+          platforms: bb.PLATFORM_LIST.map((x) => ({
+            platform: x.id, label: x.label,
+            count: meta[x.id]?.count ?? 0, fetchedAt: meta[x.id]?.fetched_at ?? null,
+          })),
+        });
+      }
+      if (p === "/api/bugbounty/programs" && req.method === "GET") {
+        const platform = u.searchParams.get("platform") ?? "";
+        if (!bb.isPlatform(platform)) return bad("unknown platform");
+        // Lazy first-fill: if this platform has never been fetched, pull it now so the
+        // very first open works even before the daily job has run.
+        if (!store.bbMeta().some((m) => m.platform === platform && m.count > 0)) {
+          try { await bb.refresh(platform); } catch { /* serve whatever we have (empty) */ }
+        }
+        return json(store.queryBBPrograms(platform, pageParams(u)));
+      }
+      const bbm = p.match(/^\/api\/bugbounty\/programs\/([a-z0-9]+)\/(.+)$/);
+      if (bbm && req.method === "GET") {
+        const prog = store.getBBProgram(bbm[1]!, decodeURIComponent(bbm[2]!));
+        if (!prog) return bad("no such program", 404);
+        return json(prog);
+      }
+      if (p === "/api/bugbounty/refresh" && req.method === "POST") {
+        if (!adminOnly()) return bad("only an admin can refresh the program directory", 403);
+        const b = await req.json().catch(() => ({})) as any;
+        const only = typeof b.platform === "string" && bb.isPlatform(b.platform) ? b.platform : undefined;
+        return json({ refreshed: await bb.refresh(only) });
+      }
       // Test an endpoint + key + model without saving anything. For an existing profile
       // (profileId) with no key in the body, the stored key is used.
       if (p === "/api/profiles/verify" && req.method === "POST") {
@@ -470,3 +504,4 @@ function seedDemo(id: string, n: number) {
 
 console.log(`operator ${VERSION} — http://localhost:${server.port}`);
 auth.announce((s) => console.log(s));
+bb.startRefreshSchedule(); // fill the bug-bounty directory shortly after boot, then daily

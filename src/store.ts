@@ -109,6 +109,18 @@ function migrate(d: Database) {
     id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, role TEXT NOT NULL DEFAULT 'user',
     password_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
+  -- Cached public bug-bounty program directories (see bugbounty.ts). Not tied to any
+  -- session: a shared catalogue the New-session picker reads and a daily job refreshes.
+  CREATE TABLE IF NOT EXISTS bb_programs (
+    platform TEXT NOT NULL, pid TEXT NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
+    bounties INTEGER NOT NULL DEFAULT 0, max_payout REAL, fit_score REAL NOT NULL DEFAULT 0,
+    fit_label TEXT NOT NULL DEFAULT 'low', web_assets INTEGER NOT NULL DEFAULT 0,
+    total_assets INTEGER NOT NULL DEFAULT 0, scope_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (platform, pid)
+  );
+  CREATE TABLE IF NOT EXISTS bb_meta (
+    platform TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0
+  );
   `);
   // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
@@ -571,6 +583,55 @@ export function queryAssets(sessionId: string, pq: PageQuery) {
   if (pq.kind) { where.push("kind = ?"); p.push(pq.kind); }
   if (pq.q) { where.push("value LIKE ?"); p.push(`%${pq.q}%`); }
   return paginate("SELECT * FROM assets", where, p, pq, orderBy(ASSET_SORTS, "created", pq));
+}
+
+// ---- bug-bounty program cache ----
+export interface BBProgramRow {
+  pid: string; name: string; url: string; bounties: number; max_payout: number | null;
+  fit_score: number; fit_label: string; web_assets: number; total_assets: number; scope_json: string;
+}
+/** Replace a platform's whole cached program set in one transaction, and stamp bb_meta. */
+export function replaceBBPrograms(platform: string, rows: BBProgramRow[]) {
+  const d = open();
+  const tx = d.transaction((rs: BBProgramRow[]) => {
+    d.query("DELETE FROM bb_programs WHERE platform=?").run(platform);
+    const ins = d.query(`INSERT INTO bb_programs
+      (platform,pid,name,url,bounties,max_payout,fit_score,fit_label,web_assets,total_assets,scope_json)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(platform,pid) DO UPDATE SET name=excluded.name, url=excluded.url, bounties=excluded.bounties,
+        max_payout=excluded.max_payout, fit_score=excluded.fit_score, fit_label=excluded.fit_label,
+        web_assets=excluded.web_assets, total_assets=excluded.total_assets, scope_json=excluded.scope_json`);
+    for (const r of rs) ins.run(platform, r.pid, r.name, r.url, r.bounties, r.max_payout,
+      r.fit_score, r.fit_label, r.web_assets, r.total_assets, r.scope_json);
+    d.query(`INSERT INTO bb_meta (platform,fetched_at,count) VALUES (?,?,?)
+      ON CONFLICT(platform) DO UPDATE SET fetched_at=excluded.fetched_at, count=excluded.count`)
+      .run(platform, Date.now(), rs.length);
+  });
+  tx(rows);
+}
+export function bbMeta(): { platform: string; fetched_at: number; count: number }[] {
+  return open().query("SELECT platform, fetched_at, count FROM bb_meta").all() as any;
+}
+const BB_COLS = "platform,pid,name,url,bounties,max_payout,fit_score,fit_label,web_assets,total_assets";
+export function queryBBPrograms(platform: string, pq: PageQuery) {
+  const d = open();
+  const where = ["platform = ?"]; const p: unknown[] = [platform];
+  if (pq.q) { where.push("name LIKE ?"); p.push(`%${pq.q}%`); }
+  if (pq.kind === "bounty") where.push("bounties = 1");
+  const whereSql = " WHERE " + where.join(" AND ");
+  const limit = Math.min(Math.max(pq.limit ?? 50, 1), 200);
+  const offset = Math.max(pq.offset ?? 0, 0);
+  const total = (d.query(`SELECT COUNT(*) n FROM bb_programs${whereSql}`).get(...p) as { n: number }).n;
+  const rows = d.query(`SELECT ${BB_COLS} FROM bb_programs${whereSql}
+    ORDER BY fit_score DESC, web_assets DESC, name COLLATE NOCASE ASC LIMIT ? OFFSET ?`).all(...p, limit, offset);
+  return { total, limit, offset, rows };
+}
+export function getBBProgram(platform: string, pid: string) {
+  const r = open().query(`SELECT * FROM bb_programs WHERE platform=? AND pid=?`).get(platform, pid) as any;
+  if (!r) return null;
+  let scope: any = {}; try { scope = JSON.parse(r.scope_json || "{}"); } catch { /* keep {} */ }
+  const { scope_json, ...rest } = r;
+  return { ...rest, inScope: scope.inScope ?? [], outOfScope: scope.outOfScope ?? [], rules: scope.rules ?? "", truncated: scope.truncated ?? 0 };
 }
 
 /** Facet counts for the session — drives the filter chips and the board column badges. */
