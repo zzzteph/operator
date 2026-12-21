@@ -364,6 +364,9 @@ async function newSession() {
     <a class="btn btn-ghost" href="#/">Cancel</a>
     <button class="btn btn-primary" id="f-go">${I.play} Create and start</button>
   </div>`;
+  // Pre-fill the goal with the last one used (or a sensible default), so a repeat run
+  // doesn't mean retyping it. It's editable, and the placeholder still shows when cleared.
+  $("f-goal").value = savedGoal() || DEFAULT_GOAL;
   const pick = () => {
     const p = profiles.find((x) => x.id === $("f-profile").value);
     const sum = $("f-prof-sum");
@@ -392,6 +395,7 @@ async function newSession() {
         profileId: val("f-profile") || undefined, context: $("f-context").value,
         baseUrl: val("f-base"), model: val("f-model"),
       }));
+      rememberGoal(val("f-goal")); // so the next New session pre-fills this goal
       // Start right away. If the start fails (bad key, model gone, ...) the session still
       // exists; its page opens with the reason and a Start button to try again.
       try { await api(`/api/sessions/${encodeURIComponent(id)}/start`, { method: "POST" }); }
@@ -405,6 +409,11 @@ const PROF_SUM_EMPTY = "The profile brings the endpoint, model, key and MCP serv
 const BASE_PH = "https://api.deepseek.com/v1", MODEL_PH = "deepseek-flash";
 const OV_HELP_PROFILE = "Leave blank to use the profile's. Anything you type here is fixed for this session and wins over the profile, even after you edit the profile.";
 const OV_HELP_NONE = "Without a profile, fill in both. The key then comes from OPERATOR_PROVIDER_KEY on the server.";
+// The goal field is pre-filled with the last goal used (or this default), so a repeat run
+// doesn't mean retyping it. Stored per-browser; failures to read/write are ignored.
+const DEFAULT_GOAL = "Find and chain vulnerabilities in the in-scope apps.";
+const savedGoal = () => { try { return localStorage.getItem("operator.goal") || ""; } catch { return ""; } };
+const rememberGoal = (g) => { try { if (g) localStorage.setItem("operator.goal", g); } catch { /* storage blocked */ } };
 
 // A small repeatable editor for a profile's custom MCP servers. Each row is a name, a type (local command / remote url) and one value;
 // .get() returns the structured array the API expects, .set() loads one in.

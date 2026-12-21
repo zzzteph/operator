@@ -197,7 +197,8 @@ reads the endpoint, model, key and MCP servers from it every time it starts.
   international flavour; Amazon Bedrock for the Claude models; a LiteLLM proxy; or
   OpenAI-compatible custom). It fills in the endpoint URL and a default model, and shows
   the provider's current models as suggestions, each with a short note. The suggestions
-  are as of December 2026 (see the README table). Bedrock suggests the Claude
+  are as of December 2026; the profile form shows them, and **List models** queries your
+  endpoint for the list it can use right now. Bedrock suggests the Claude
   inference-profile IDs (`global.*` is cheapest; `us./eu./apac.*` are regional, ~10% more);
   LiteLLM has no built-in list, since its models are your own `model_name` aliases — type
   them or use List models.
