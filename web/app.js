@@ -1283,6 +1283,7 @@ function describe(e) {
   if (t === "chain.record") return ["chain", "Attack path recorded"];
   if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
   if (t === "asset.record") return ["", `${plural(p.count || 0, "asset")} recorded`];
+  if (t === "tools.detected") return ["", `Toolbox ready · ${num((p.present || []).length)} CLI tools on PATH${p.missing && p.missing.length ? ` <span class="muted">· missing: ${esc(p.missing.join(", "))}</span>` : ""}`];
   if (t === "target.add") return ["sub", `Target registered <b>${esc(short(p.name || "", 120))}</b>${p.kind && p.kind !== "app" ? ` <span class="muted">· ${esc(p.kind)}</span>` : ""}`];
   if (t === "coverage.record") return ["ok", `Checklist · <b>${esc(p.class || "")}</b> ${p.outcome === "found" ? "finding" : p.outcome === "na" ? "n/a" : "clean"}${p.target && p.target !== "recon" ? "" : " <span class=\"muted\">· recon</span>"}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];

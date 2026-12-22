@@ -40,16 +40,48 @@ export function discoveryGuidance(scope: ScopeEntry[]): string[] {
   const covers = wild && cidr ? "every subdomain of the wildcard and the IP range" : wild ? "every subdomain of the wildcard" : "the IP range";
   return [
     ``,
-    `This scope names no host to start on — it covers ${covers}, so discovering the live targets is part of the job. First ${find}; port-scan and fingerprint services where it helps (nmap, httpx) — an application can sit on any port, not just 80/443. Record what you find with operator_asset_record.`,
-    `Mine historical URLs for each in-scope domain from the Wayback Machine (web.archive.org): \`curl -s "https://web.archive.org/cdx/search/cdx?url=*.DOMAIN/*&output=text&fl=original&collapse=urlkey"\` — it surfaces old endpoints, parameters, API paths and forgotten subdomains that live probing misses, which are often where the bugs are. Keep only what is in scope and live. (If web.archive.org is unreachable from this network, skip it and rely on active discovery.)`,
+    `This scope names no host to start on — it covers ${covers}, so discovering the live targets is part of the job. First ${find}; port-scan and fingerprint services where it helps (nmap, httpx) — an application can sit on any port, not just 80/443. Mine the Wayback Machine (above) for each domain too. Record what you find with operator_asset_record.`,
     `Recon maps the surface; it is not the deliverable. Once you know what is live, think in applications, not hosts: fold the hosts, ports and services into the actual applications behind them — a login portal, an API, an admin console, a citizen-services app, a payment flow, a device's management service — and test those. The only output that counts is confirmed findings with evidence; a list of hosts, ports or endpoints is worth nothing on its own.`,
     `Group the applications into clusters that share a stack, vendor or platform (every TYPO3 site, every Signalen instance, one vendor's payment apps, a family of ASP.NET portals) and work a whole cluster as a batch: fingerprint and map one member, build the test or exploit once, then replay it across every app in the cluster and note where each differs. This is where subagents earn their keep — hand each subagent one cluster, not a random pile of hosts, so a working technique sweeps the group instead of being rediscovered app by app.`,
     `Don't blast one giant nuclei sweep across hundreds of hosts and call it coverage — that is what produces a thousand tool calls and no findings. Cover every application the scope reaches, but "cover" means actually tested to confirmed or refuted, never just listed.`,
   ];
 }
 
-export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = [], context = ""): string {
+// The CLI toolbox the image ships (see Dockerfile). The agent runs these through its shell, so —
+// unlike the operator_* MCP tools, which it sees as real tool schemas — it only knows they exist
+// because the briefing names them. start() verifies each is actually on PATH (Bun.which) before the
+// briefing lists it, so the briefing never promises a tool this run doesn't have.
+const TOOLBOX: { bins: string[]; label: string; why: string }[] = [
+  { bins: ["subfinder"], label: "subfinder", why: "passive subdomain enumeration" },
+  { bins: ["dnsx"], label: "dnsx", why: "resolve hosts and brute-force subdomains with a wordlist" },
+  { bins: ["httpx"], label: "httpx", why: "probe hosts for live web apps — status, titles, tech fingerprint" },
+  { bins: ["katana"], label: "katana", why: "crawl a site for endpoints, URLs and parameters" },
+  { bins: ["nuclei"], label: "nuclei", why: "template-based vulnerability and misconfiguration scanning" },
+  { bins: ["nmap"], label: "nmap", why: "port and service scanning — apps live on any port, not just 80/443" },
+  { bins: ["sqlmap"], label: "sqlmap", why: "SQL-injection testing" },
+  { bins: ["trufflehog"], label: "trufflehog", why: "find secrets in repos, files and responses" },
+  { bins: ["chromium", "chromium-browser"], label: "chromium", why: "headless browser for JS-heavy apps and screenshots" },
+  { bins: ["curl", "wget"], label: "curl / wget", why: "raw HTTP, Wayback CDX queries, scripting" },
+  { bins: ["dig", "host", "nslookup"], label: "dig", why: "DNS lookups" },
+  { bins: ["python3", "python"], label: "python3", why: "write and run your own tooling" },
+  { bins: ["git"], label: "git", why: "clone and read source" },
+];
+export interface ToolInventory { present: { label: string; why: string }[]; missing: string[]; }
+/** Probe PATH for each toolbox entry so the briefing reflects what this run actually has. */
+export function detectTools(): ToolInventory {
+  const present: { label: string; why: string }[] = [], missing: string[] = [];
+  for (const t of TOOLBOX) {
+    let found = false;
+    for (const b of t.bins) { try { if ((globalThis as any).Bun?.which?.(b)) { found = true; break; } } catch { /* ignore */ } }
+    if (found) present.push({ label: t.label, why: t.why }); else missing.push(t.label);
+  }
+  return { present, missing };
+}
+
+export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: string[] = [], context = "", tools?: ToolInventory): string {
   const lines = scope.map((e) => `  - ${e.value} (${scopeKindLabel(e.kind)})`).join("\n");
+  // When start() hasn't probed PATH (e.g. unit tests), assume the shipped toolbox is all present.
+  const inv: ToolInventory = tools ?? { present: TOOLBOX.map((t) => ({ label: t.label, why: t.why })), missing: [] };
   const mcpHint = mcpNames.length
     ? `\nExtra MCP tool servers are attached to this run for you to use: ${mcpNames.join(", ")}.\n`
     : "";
@@ -69,10 +101,17 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `The operator can change the scope while you work. Call operator_scope_get before you touch a host`,
     `you have not touched yet, and follow what it returns.`,
     ``,
-    `You have a normal shell and these scanners on PATH: nuclei, subfinder, dnsx, httpx, katana,`,
-    `sqlmap, nmap, trufflehog, and chromium. Write your own tooling whenever it helps. There is no web-search tool in`,
-    `this run — rely on these, your own scripts, and what you already know; don't try to search the web. Seeded inputs:`,
+    `YOUR TOOLBOX — you work from a normal shell, and these are installed and on your PATH right now. Run them`,
+    `directly (e.g. \`httpx -l hosts.txt -title -tech-detect\`); this is what you have, so use it:`,
+    ...inv.present.map((t) => `  • ${t.label} — ${t.why}`),
+    ...(inv.missing.length ? [`Not installed in this run, so don't rely on them: ${inv.missing.join(", ")}.`] : []),
+    `Write your own tooling (python3, curl, the shell) whenever it helps. There is no web-search tool in this run —`,
+    `rely on these tools, your own scripts, and what you already know; don't try to search the web. Seeded inputs:`,
     `a subdomain wordlist at ${join(DATA, "subdomains.txt")} and a payload set at ${join(DATA, "payloads.json")}.`,
+    `Mine historical URLs from the Wayback Machine for each in-scope domain — it surfaces old endpoints, parameters,`,
+    `API paths and forgotten subdomains that live probing misses: \`curl -s "https://web.archive.org/cdx/search/cdx?url=*.DOMAIN/*&output=text&fl=original&collapse=urlkey"\`.`,
+    `web.archive.org is not your target, so query it with your own curl, not operator_http_request; keep only what is`,
+    `in scope and live, and skip it if web.archive.org is unreachable from this network.`,
     ...discoveryGuidance(scope),
     mcpHint,
     ``,
@@ -316,7 +355,9 @@ export async function start(id: string): Promise<void> {
   void pumpEvents(id, host.events.subscribe(), handle);
 
   // fire the briefing (don't await completion; the stream drives state). Abort = Stop.
-  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, mcp.map((m) => m.name).filter((n) => n !== "operator"), cfg.context ?? "") }, { signal: abort.signal })
+  const tools = detectTools();
+  try { store.logEvent(id, "tools.detected", { present: tools.present.map((t) => t.label), missing: tools.missing }); } catch {}
+  host.sessions.prompt({ sessionID: session.id, text: briefing(s, scope, mcp.map((m) => m.name).filter((n) => n !== "operator"), cfg.context ?? "", tools) }, { signal: abort.signal })
     .catch((err: any) => { try { store.logEvent(id, "prompt.error", { error: String(err?.message ?? err) }); } catch {} });
 }
 
