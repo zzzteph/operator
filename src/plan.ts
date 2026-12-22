@@ -73,6 +73,60 @@ export function derivePhase(st: PlanState): Phase {
   return "correlation";
 }
 
+// ---- discovery-artifact rule (borrowed from artex, simplified) ----
+// A "clean" result on a discovery class must show WHAT was enumerated — a tool/wordlist and a
+// count — so a weak model can't mark discovery done after one probe. Deterministic, no model call.
+export const DISCOVERY_CLASSES = ["subdomains", "resolve_probe", "ports", "wayback", "js_secrets", "route_discovery"];
+export function isDiscoveryClass(k: string): boolean { return DISCOVERY_CLASSES.includes(k); }
+const DISCOVERY_METHOD = /\b(ffuf|feroxbuster|gobuster|dirsearch|dirb|wfuzz|katana|gospider|hakrawler|gau|waybackurls|subfinder|amass|assetfinder|findomain|dnsx|puredns|massdns|nmap|naabu|masscan|httpx|trufflehog|gitleaks|grep|curl|wordlist|cdx|crawl|brute|fuzz|paths?|routes?|endpoints?|params?|parameters?|files?|subdomains?|hosts?|ports?|entries|urls?|dirs?|directories)\b/i;
+/** True if the evidence for a clean discovery result names a method/scale and a number. */
+export function discoveryEvidenceOk(evidence: string | undefined): boolean {
+  const e = (evidence ?? "").trim();
+  return e.length >= 12 && /\d/.test(e) && DISCOVERY_METHOD.test(e);
+}
+
+// ---- cross-target chain hints (artex's chain_perceptor, as a handful of rules) ----
+// Pure analysis of the registered targets: shared stacks, one IdP, dev↔prod pairs, and a finding
+// on one member of a cluster. Surfaced in the correlation nudge so a weak model sees the links.
+export interface HintTarget { name: string; tech?: string; note?: string; hosts?: string[]; cells?: { class: string; outcome: string }[]; }
+const STACK_VOCAB = ["typo3", "wordpress", "drupal", "joomla", "magento", "shopify", "woocommerce", "prestashop", "opencart",
+  "django", "flask", "rails", "laravel", "symfony", "spring", "struts", "express", "asp.net", "sharepoint", "sitecore", "aem",
+  "confluence", "jira", "bitbucket", "gitlab", "jenkins", "grafana", "kibana", "elasticsearch", "kong", "keycloak", "wso2",
+  "tomcat", "weblogic", "jboss", "coldfusion", "moodle", "mediawiki", "nextcloud", "owncloud", "citrix", "fortinet",
+  "signalen", "statuspage", "zabbix", "nagios", "sonarqube", "phpmyadmin", "cpanel", "plesk", "strapi", "ghost", "craft",
+  "umbraco", "dotnetnuke", "liferay", "hybris", "bigcommerce", "salesforce"];
+const IDP_VOCAB = ["saml", "oidc", "oauth", "sso", "keycloak", "okta", "auth0", "onelogin", "pingfederate", "ping identity",
+  "adfs", "azure ad", "entra", "shibboleth", "cognito", "digid", "eherkenning", "gluu", "forgerock", "jumpcloud"];
+const hitTokens = (vocab: string[], s: string) => { const l = (s || "").toLowerCase(); return vocab.filter((v) => l.includes(v)); };
+const DEV_HOST = /(^|[.\-_/])(dev|develop|development|staging|stage|test|uat|qa|sandbox|preprod|pre-prod|demo)([.\-_/]|$)/i;
+
+export function correlationHints(targets: HintTarget[]): string[] {
+  const hints: string[] = [];
+  const nameList = (ns: string[]) => `${ns.slice(0, 3).join(", ")}${ns.length > 3 ? ` +${ns.length - 3}` : ""}`;
+  // shared stack / platform
+  const stack = new Map<string, string[]>();
+  for (const t of targets) for (const tok of hitTokens(STACK_VOCAB, t.tech || "")) { const a = stack.get(tok) || []; a.push(t.name); stack.set(tok, a); }
+  for (const [tok, names] of stack) if (new Set(names).size >= 2)
+    hints.push(`${new Set(names).size} targets share ${tok.toUpperCase()} (${nameList([...new Set(names)])}) — a bug in one likely replays across all; build the test once and sweep the cluster.`);
+  // shared identity provider
+  const idp = new Map<string, string[]>();
+  for (const t of targets) for (const tok of hitTokens(IDP_VOCAB, `${t.tech || ""} ${t.note || ""}`)) { const a = idp.get(tok) || []; a.push(t.name); idp.set(tok, a); }
+  for (const [tok, names] of idp) if (new Set(names).size >= 2)
+    hints.push(`${new Set(names).size} targets use ${tok.toUpperCase()} (${nameList([...new Set(names)])}) — try one account across apps, cross-app session reuse, and redirect_uri/RelayState/IdP confusion.`);
+  // dev ↔ prod
+  const devHosts = targets.flatMap((t) => (t.hosts || []).filter((h) => DEV_HOST.test(h)));
+  if (devHosts.length) hints.push(`Non-production hosts in scope (${nameList(devHosts)}) — try credentials, tokens or data from them against their production siblings, and look for debug/verbose modes left on.`);
+  // a finding on one member of a shared-stack cluster → replay it
+  for (const t of targets) {
+    const found = (t.cells || []).filter((c) => c.outcome === "found").map((c) => c.class);
+    if (!found.length) continue;
+    const toks = hitTokens(STACK_VOCAB, t.tech || "");
+    const siblings = targets.filter((o) => o.name !== t.name && hitTokens(STACK_VOCAB, o.tech || "").some((x) => toks.includes(x))).map((o) => o.name);
+    if (siblings.length) hints.push(`You confirmed ${found.join("/")} on "${t.name}" — ${nameList(siblings)} share its stack, so replay it there.`);
+  }
+  return hints.slice(0, 6);
+}
+
 export interface GateDecision { phase: Phase; blocked: boolean; focus?: string; message?: string; }
 
 /**
@@ -80,7 +134,7 @@ export interface GateDecision { phase: Phase; blocked: boolean; focus?: string; 
  * single concrete next step is. Never traps: the orchestrator caps how many times it pushes
  * back, and a genuinely-stuck class can be closed with an `na` cell and a reason.
  */
-export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean } = {}): GateDecision {
+export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean; hints?: string[] } = {}): GateDecision {
   const phase = derivePhase(st);
   if (phase === "recon") {
     const bits: string[] = [];
@@ -104,11 +158,14 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean 
   }
   // correlation: every target covered. Push once toward chaining, then allow the finish through.
   if (!opts.correlationNudged) {
+    const leads = opts.hints && opts.hints.length
+      ? `\nDeterministic cross-target leads to chase first:\n${opts.hints.map((h) => `  - ${h}`).join("\n")}`
+      : "";
     return {
       phase, blocked: true,
       message: `Every target is covered. Before finishing, do the correlation pass: operator_plan_get shows what you ` +
         `learned per target — look across them for shared stacks, one SSO/IdP, reused credentials, dev↔prod pairs, and ` +
-        `chain anything that combines into more impact with operator_chain_record. Reply DONE again once nothing is left to chain.`,
+        `chain anything that combines into more impact with operator_chain_record.${leads}\nReply DONE again once nothing is left to chain.`,
     };
   }
   return { phase, blocked: false };

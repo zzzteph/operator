@@ -2,7 +2,8 @@
 // plus a store round-trip (targets + coverage cells → planView). No engine, no network.
 //   OPERATOR_DB=<scratch>/x.db bun run test/plan.ts
 import {
-  RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate, type PlanState,
+  RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
+  discoveryEvidenceOk, isDiscoveryClass, correlationHints, type PlanState,
 } from "../src/plan";
 import * as store from "../src/store";
 
@@ -39,6 +40,37 @@ const gTestDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "
 ok("gate(correlation, first): blocked, pushes the correlation pass", gTestDone.blocked && gTestDone.phase === "correlation" && /correlat/i.test(gTestDone.message!));
 const gCorrDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [] }] }, { correlationNudged: true });
 ok("gate(correlation, after nudge): no longer blocked", !gCorrDone.blocked && gCorrDone.phase === "correlation");
+
+// ---- discovery-artifact rule ----
+ok("discovery classes include route_discovery + subdomains", isDiscoveryClass("route_discovery") && isDiscoveryClass("subdomains") && !isDiscoveryClass("injection"));
+ok("discovery: bare 'nothing found' is rejected", !discoveryEvidenceOk("nothing found"));
+ok("discovery: empty is rejected", !discoveryEvidenceOk("") && !discoveryEvidenceOk(undefined));
+ok("discovery: tool + count passes", discoveryEvidenceOk("ffuf: 4714 paths from a wordlist, 3 found"));
+ok("discovery: subfinder count passes", discoveryEvidenceOk("subfinder found 212 subdomains, 41 live"));
+ok("discovery: scale noun + number passes", discoveryEvidenceOk("tested 320 parameters, none reflected"));
+ok("discovery: words with no number are rejected", !discoveryEvidenceOk("ran ffuf against the wordlist, clean"));
+
+// ---- correlation hints ----
+const hShared = correlationHints([
+  { name: "intranet", tech: "TYPO3 11", hosts: ["a.example.com"] },
+  { name: "careers", tech: "typo3 cms", hosts: ["b.example.com"] },
+]);
+ok("hints: shared stack across targets", hShared.some((h) => /TYPO3/.test(h) && /replays/.test(h)));
+const hIdp = correlationHints([
+  { name: "portal", note: "login via SAML SSO" },
+  { name: "admin", tech: "uses saml" },
+]);
+ok("hints: shared IdP across targets", hIdp.some((h) => /SAML/.test(h)));
+const hDev = correlationHints([{ name: "api", hosts: ["dev.example.com", "api.example.com"] }]);
+ok("hints: dev/staging host flagged", hDev.some((h) => /Non-production/.test(h)));
+const hFound = correlationHints([
+  { name: "shopA", tech: "Magento", cells: [{ class: "injection", outcome: "found" }] },
+  { name: "shopB", tech: "magento 2" },
+]);
+ok("hints: finding on a clustered target → replay", hFound.some((h) => /confirmed/.test(h) && /shopB/.test(h)));
+ok("hints: nothing shared → no stack/idp hints", correlationHints([{ name: "lone", tech: "Rails" }]).every((h) => !/replays|SAML/.test(h)));
+const gHints = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "x", covered: APP_KEYS, pending: [] }] }, { hints: ["LEAD-ONE marker"] });
+ok("gate(correlation): includes provided hints", gHints.message!.includes("LEAD-ONE marker"));
 
 // ---- store round-trip ----
 store.open();

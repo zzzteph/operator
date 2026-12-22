@@ -134,6 +134,8 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `    ("3 of 20 payloads returned another tenant's rows; 17 rejected", "commands run: 2, output returned: yes") and`,
     `    what the defence stopped; if no number is possible, say what you tried and why it can't be measured. A finding`,
     `    without real evidence is refused; for something that isn't HTTP, give the exact command and its output instead.`,
+    `    operator replays the first cited GET/HEAD request once and tells you whether it still triggers — if it reports`,
+    `    NOT reproduced, the finding is flaky or already patched, so recheck it before you rely on it.`,
     `  • operator_chain_record when several findings combine into a bigger impact.`,
     `  • operator_asset_record (batched) for endpoints/hosts/urls you discover.`,
     `  • operator_screenshot_attach for browser evidence (drive chromium yourself; save a PNG, attach its path).`,
@@ -143,9 +145,11 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `Work in three phases, and call operator_plan_get whenever you are deciding what to do next: it is your to-do`,
     `list and your external memory, so pull it rather than trying to hold the whole picture in your head.`,
     `  1. RECON. Enumerate the surface (the discovery steps above), and record each recon check on target "recon"`,
-    `     with operator_coverage_record: ${plan.RECON_KEYS.join(", ")}. Then group the live in-scope apps into`,
-    `     targets with operator_target_add — one per application or per cluster of identical apps, NOT one per raw`,
-    `     host (a whole range of the same product is one target).`,
+    `     with operator_coverage_record: ${plan.RECON_KEYS.join(", ")}. A clean discovery result (subdomains,`,
+    `     route_discovery, wayback, js_secrets…) must say what you enumerated and how many — e.g. "ffuf: 4714 paths,`,
+    `     3 found" — not a bare "nothing found". Then group the live in-scope apps into targets with`,
+    `     operator_target_add — one per application or per cluster of identical apps, NOT one per raw host (a whole`,
+    `     range of the same product is one target).`,
     `  2. TESTING. Work the targets one at a time. On each, cover every class and record it with`,
     `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested, no issue — cite the`,
     `     operator_http_request exchange id or the exact command that shows you tested it), found (and record the`,
@@ -462,7 +466,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       let view: ReturnType<typeof store.planView> | undefined;
       try { view = store.planView(id); } catch {}
       if (view) {
-        const dec = plan.coverageGate(view.state, { correlationNudged });
+        const dec = plan.coverageGate(view.state, { correlationNudged, hints: plan.correlationHints(view.targets) });
         if (dec.blocked) {
           const sig = `${dec.phase}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",");

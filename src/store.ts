@@ -149,7 +149,7 @@ function migrate(d: Database) {
   try { d.exec("ALTER TABLE profiles ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'custom'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN verified_at INTEGER"); } catch { /* already present */ }
   // Findings carry their evidence: exchanges operator captured, or a command and its output.
-  for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT"]) {
+  for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT", "retest TEXT"]) {
     try { d.exec(`ALTER TABLE findings ADD COLUMN ${col}`); } catch { /* already present */ }
   }
   // There used to be a session type (bug bounty / CTF). A session is now just a goal and
@@ -483,6 +483,10 @@ export function recordFinding(f: {
     .run(id, f.sessionId, f.hypothesisId ?? null, f.severity, f.detail, f.request ?? null, f.response ?? null,
          JSON.stringify(f.exchangeIds ?? []), f.impact ?? null, f.reproduce ?? null, f.command ?? null, f.output ?? null, now());
   return id;
+}
+/** Record the result of re-running a finding's proving exchange (reproduced / not / skipped). */
+export function setFindingRetest(id: string, result: string): void {
+  open().query(`UPDATE findings SET retest=? WHERE id=?`).run(result, id);
 }
 
 export interface ExchangeRow {

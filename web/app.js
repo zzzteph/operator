@@ -164,6 +164,12 @@ function sevCounts(sev) {
 }
 const statusPill = (s) => `<span class="pill st-${esc(s)}"><span class="dot"></span>${esc(s)}</span>`;
 const sevPill = (s) => `<span class="pill sq sev-${esc(s)}">${esc(s)}</span>`;
+// How the proving exchange behaved when operator replayed it after the finding was filed.
+const retestPill = (t) => {
+  const s = String(t || ""); const low = s.toLowerCase();
+  const k = low.startsWith("reproduced") ? "ok" : low.startsWith("not reproduced") ? "bad" : "skip";
+  return `<span class="pill sq retest-${k}">${esc(s)}</span>`;
+};
 
 function sessionTotals(rows) {
   const live = rows.filter((s) => s.status === "running").length;
@@ -1294,6 +1300,7 @@ function describe(e) {
   if (t === "hypothesis.create") return ["hyp", `New hypothesis <b>${esc(short(p.title || "", 120))}</b>`];
   if (t === "hypothesis.update") return ["hyp", `Hypothesis ${p.status ? `marked <b>${esc(p.status)}</b>` : "updated"}`];
   if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}${p.exchanges ? ` <span class="muted">· ${plural(p.exchanges, "exchange")} as evidence</span>` : ""}`];
+  if (t === "finding.retest") return [p.reproduced ? "finding" : "warn", p.reproduced ? `Retest: <b>reproduced</b> <span class="muted">· replayed the proving request, still ${esc(String(p.new))}</span>` : `Retest: <b>NOT reproduced</b> <span class="muted">· was ${esc(String(p.old ?? "?"))}, now ${esc(String(p.new ?? "no status"))} — recheck</span>`];
   if (t === "http.exchange") return ["tool", `<b>${esc(p.method || "HTTP")}</b> <span class="mono">${esc(short(p.url || "", 160))}</span> → <b>${esc(p.status ?? "no answer")}</b>${p.ms != null ? ` <span class="muted">${num(p.ms)} ms · kept as evidence</span>` : ""}`];
   if (t === "chain.record") return ["chain", "Attack path recorded"];
   if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
@@ -1484,6 +1491,7 @@ function findingDetail(r) {
     ${r.reproduce ? `<p class="sec-h">Steps to reproduce</p><p class="prose">${esc(r.reproduce)}</p>` : ""}
     <dl class="kv mt-3">
       <dt>Severity</dt><dd>${sevPill(r.severity)}</dd>
+      ${r.retest ? `<dt>Retest</dt><dd>${retestPill(r.retest)}</dd>` : ""}
       <dt>Hypothesis</dt><dd>${r.hypothesis_title ? esc(r.hypothesis_title) : "—"}</dd>
       <dt>Recorded</dt><dd>${esc(stamp(r.created_at))}</dd>
       <dt>ID</dt><dd class="mono">${esc(r.id)}</dd>

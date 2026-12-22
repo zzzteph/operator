@@ -216,6 +216,9 @@ strong { color: var(--text); }
 .pill.sev-low, .pill.st-done { color: var(--c-low); background: var(--c-low-bg); border-color: var(--c-low-bd); }
 .pill.sev-info, .pill.st-proposed, .pill.st-configuring { color: var(--c-info); background: var(--c-info-bg); border-color: var(--c-info-bd); }
 .pill.st-running, .pill.st-confirmed, .pill.ok { color: var(--c-ok); background: var(--c-ok-bg); border-color: var(--c-ok-bd); }
+.pill.retest-ok { color: var(--c-ok); background: var(--c-ok-bg); border-color: var(--c-ok-bd); }
+.pill.retest-bad { color: var(--c-crit); background: var(--c-crit-bg); border-color: var(--c-crit-bd); }
+.pill.retest-skip { color: var(--c-med); background: var(--c-med-bg); border-color: var(--c-med-bd); }
 .pill.st-refuted { color: var(--c-purple); background: var(--c-purple-bg); border-color: var(--c-purple-bd); }
 .pill.st-abandoned { color: var(--muted); background: transparent; border-color: var(--border-strong); }
 .pill.admin { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }

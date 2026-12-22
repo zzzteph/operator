@@ -16,7 +16,7 @@ import { SCOPE_RULES, inScope, scopeKindLabel, type ScopeEntry } from "./scope.t
 import { fmtBytes, sendHttp } from "./http-evidence.ts";
 import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
-  derivePhase, type Phase,
+  derivePhase, isDiscoveryClass, discoveryEvidenceOk, type Phase,
 } from "./plan.ts";
 
 const SESSION = process.env.OPERATOR_SESSION;
@@ -128,7 +128,33 @@ server.registerTool("finding_record", {
     exchangeIds: ids, impact, reproduce, command, output,
     request: rawHttp ? request : undefined, response: rawHttp ? response : undefined });
   store.logEvent(SESSION!, "finding.record", { id, severity, exchanges: ids.length }, "finding_record");
-  return ok(id);
+  // Retest (borrowed from artex's retester, kept cheap): replay the first cited exchange once and
+  // check it still triggers, so a flaky or already-patched finding is flagged before anyone relies
+  // on it. Only safe (idempotent) GET/HEAD requests are replayed; state-changing ones are skipped.
+  let retestMsg = "";
+  try {
+    const first = ids.length ? store.getExchanges(SESSION!, [ids[0]!])[0] : undefined;
+    if (first) {
+      const m = String(first.method || "").toUpperCase();
+      if (m !== "GET" && m !== "HEAD") {
+        store.setFindingRetest(id, `skipped — ${m || "the request"} is state-changing`);
+        retestMsg = ` (retest skipped: ${m || "request"} is state-changing.)`;
+      } else if (!inScope(first.url, scopeNow())) {
+        store.setFindingRetest(id, "skipped — now out of scope");
+      } else {
+        const rawReq = /^[A-Z]+ \S+ HTTP\/\d/.test(first.request || "") ? first.request : undefined;
+        const replay = await sendHttp({ url: first.url, method: m, raw: rawReq, timeoutMs: 15000 });
+        const same = replay.status != null && replay.status === first.status;
+        const text = same ? `reproduced (${replay.status} again)` : `NOT reproduced (was ${first.status ?? "?"}, now ${replay.status ?? "no status"})`;
+        store.setFindingRetest(id, text);
+        store.logEvent(SESSION!, "finding.retest", { id, reproduced: same, old: first.status ?? null, new: replay.status ?? null }, "finding_record");
+        retestMsg = same ? ` Retest: ${text}.` : ` Retest: ${text} — recheck this before relying on it.`;
+      }
+    }
+  } catch (e: any) {
+    try { store.setFindingRetest(id, `could not verify: ${String(e?.message ?? e).slice(0, 120)}`); } catch { /* ignore */ }
+  }
+  return ok(id + retestMsg);
 });
 
 server.registerTool("chain_record", {
@@ -292,6 +318,8 @@ server.registerTool("coverage_record", {
     return refuse(`"${cls}" is not a ${recon ? "recon" : "per-app"} class. Use one of: ${allowed.join(", ")}.`);
   if (outcome === "clean" && !evidence?.trim())
     return refuse(`a clean result needs evidence — cite the operator_http_request exchange id (or exact command and output) that shows you actually tested ${cls}. Otherwise record it as 'na' with a reason.`);
+  if (outcome === "clean" && isDiscoveryClass(cls) && !discoveryEvidenceOk(evidence))
+    return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 4714 paths from a wordlist, 3 found" or "subfinder: 212 subdomains, 41 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
   if (outcome === "na" && !note?.trim())
     return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
   store.recordCoverage(SESSION!, { targetId: target, cls, outcome, evidence, note });
