@@ -565,3 +565,10 @@ hr.sep { background: var(--border); height: 1px; margin: 16px 0; }
   border-left: 2px solid var(--border-strong); padding-left: 10px; }
 .tgt-group + .tgt-group { border-top: 1px solid var(--border); }
 .tgt-group .sec-h { padding: 10px 16px 2px; margin: 0; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+
+/* ---- import flash: show the user the form fields just got filled ---- */
+@keyframes field-flash {
+  0%   { border-color: var(--c-ok); box-shadow: 0 0 0 3px var(--c-ok-bg); }
+  100% { border-color: var(--border-strong); box-shadow: none; }
+}
+.textarea.flash, .input.flash { animation: field-flash 1.6s ease-out 1; }

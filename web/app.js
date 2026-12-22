@@ -513,8 +513,9 @@ function renderBBDetail(d) {
     <div class="bb-sect"><h4>Out of scope (${num(oos.length)})</h4><div class="bb-scope">${oosHtml}</div></div>
     ${d.rules ? `<div class="bb-sect"><h4>Program notes</h4><div class="bb-rules">${esc(d.rules)}</div></div>` : ""}
     <div class="form-actions bb-actions">
+      <span class="help">Fills Title, Goal, Scope and Notes below — then just Create and start.</span>
       <span class="spacer"></span>
-      <button type="button" class="btn btn-primary" id="bb-add" ${testable.length ? "" : "disabled"}>Add to session</button>
+      <button type="button" class="btn btn-primary" id="bb-add" ${testable.length ? "" : "disabled"}>${I.download} Use this program — fill the form</button>
     </div></div>`;
   $("bb-back").onclick = loadBBPrograms;
   const add = $("bb-add"); if (add) add.onclick = () => applyBBProgram(d, testable);
@@ -535,19 +536,33 @@ function buildBBContext(d, label, untestable) {
 function applyBBProgram(d, testable) {
   const sel = bbState.platforms.find((p) => p.platform === bbState.platform);
   const label = sel ? sel.label : bbState.platform;
-  if (!val("f-title")) $("f-title").value = `${d.name} — ${label}`.slice(0, 120);
+  const titleEl = $("f-title"), goalEl = $("f-goal"), scopeEl = $("f-scope"), ctxEl = $("f-context");
+  if (!titleEl || !scopeEl || !ctxEl) return; // form not mounted — nothing to fill
+  if (!val("f-title")) titleEl.value = `${d.name} — ${label}`.slice(0, 120);
+  // Goal: set a program-specific one unless the user has typed their own (don't clobber it).
+  const g = (goalEl?.value || "").trim();
+  if (goalEl && (!g || g === DEFAULT_GOAL.trim() || g === (savedGoal() || "").trim()))
+    goalEl.value = `Find and prove exploitable vulnerabilities across the in-scope assets of ${d.name}.`;
+  // Scope: merge the program's testable assets into whatever is already there, de-duped.
   const existing = val("f-scope").split("\n").map((s) => s.trim()).filter(Boolean);
   const set = new Set(existing), added = [];
   for (const a of testable) if (!set.has(a.value)) { set.add(a.value); added.push(a.value); }
-  $("f-scope").value = existing.concat(added).join("\n");
+  scopeEl.value = existing.concat(added).join("\n");
+  // Notes: program link, rules and out-of-scope, kept ahead of anything the user already wrote.
   const ctx = buildBBContext(d, label, (d.inScope || []).filter((a) => !a.kind));
-  const cur = $("f-context").value.trim();
-  $("f-context").value = cur ? ctx + "\n\n---\n\n" + cur : ctx;
+  const cur = ctxEl.value.trim();
+  ctxEl.value = cur ? ctx + "\n\n---\n\n" + cur : ctx;
+  // Fire input events so anything listening (and the browser's own undo/validation) sees the change.
+  for (const el of [titleEl, goalEl, scopeEl, ctxEl]) el && el.dispatchEvent(new Event("input", { bubbles: true }));
   const panel = $("bb-panel");
   panel.dataset.open = "";
-  panel.innerHTML = `<div class="banner ok"><div class="msg"><b>Imported ${esc(d.name)}.</b> Added ${num(added.length)} scope entr${added.length === 1 ? "y" : "ies"}, and put the program link, rules and out-of-scope list into the notes below. Review, then Create and start.
+  panel.innerHTML = `<div class="banner ok"><div class="msg"><b>Imported ${esc(d.name)}.</b> Filled Goal, ${num(added.length)} Scope entr${added.length === 1 ? "y" : "ies"}, and the Notes (program link, rules, out-of-scope) below — review, then Create and start.
     <button type="button" class="btn btn-sm btn-ghost" id="bb-reopen">Pick another</button></div></div>`;
   $("bb-reopen").onclick = openBugbounty;
+  // Make the fill visible: bring the Scope field into view and flash the fields that changed, so
+  // it's obvious the form below was populated (the scope list can be long and sit off-screen).
+  scopeEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  for (const el of [scopeEl, ctxEl]) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
 }
 
 const PROF_SUM_EMPTY = "The profile brings the endpoint, model, key and MCP servers. The key never reaches the browser.";

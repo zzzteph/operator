@@ -68,11 +68,22 @@ function normalizeMcp(input: unknown): McpServer[] {
   return out;
 }
 
-async function serveStatic(path: string): Promise<Response> {
+// Static files had no cache headers, so a browser (or a proxy) could keep serving a stale
+// app.js/style.css across an image update — the UI code wouldn't change even on a new version.
+// Fix: index.html is always revalidated and stamps its asset URLs with ?v=VERSION; a request that
+// carries that stamp is treated as immutable (safe to cache hard, since the URL changes each release).
+async function serveStatic(path: string, versioned = false): Promise<Response> {
   const safe = path.replace(/\.\.+/g, ".").replace(/^\/+/, "");
-  const file = Bun.file(DIR + (safe || "index.html"));
-  if (await file.exists()) return new Response(file);
-  return new Response("not found", { status: 404 });
+  const name = safe || "index.html";
+  const file = Bun.file(DIR + name);
+  if (!(await file.exists())) return new Response("not found", { status: 404 });
+  if (name === "index.html") {
+    // Stamp the entry document's own asset refs so each release busts the cache.
+    const html = (await file.text()).replace(/\/(app\.js|style\.css)"/g, `/$1?v=${VERSION}"`);
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
+  }
+  const cache = versioned ? "public, max-age=31536000, immutable" : "no-cache";
+  return new Response(file, { headers: { "cache-control": cache } });
 }
 
 const server = Bun.serve({
@@ -86,7 +97,7 @@ const server = Bun.serve({
     // the gated API below, and the SPA shows a login screen when the API says 401) ----
     if (req.method === "GET" && !p.startsWith("/api/")) {
       if (p === "/") return serveStatic("index.html");
-      return serveStatic(p);
+      return serveStatic(p, u.searchParams.has("v"));
     }
 
     // ---- auth gate: only login + version are open; every other API needs a session ----
