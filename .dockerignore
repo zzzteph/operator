@@ -3,5 +3,7 @@ node_modules
 *.db
 *.db-*
 *.log
-data
 .github
+# NOTE: do not ignore data/ — it holds the seeded subdomains.txt and payloads.json the
+# briefing points the agent at (/app/data/...). The runtime DB and work dir live on the
+# /data volume, not ./data, and any stray *.db is already excluded above.

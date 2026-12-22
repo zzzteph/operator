@@ -360,6 +360,8 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   const usage = new Map<string, { cost: number; tin: number; tout: number }>();
   const toolNames = new Map<string, string>(); // tool call id → tool name (named in tool.input.started)
   const said = new Map<string, string>(); // session → what the agent wrote since its last tool call
+  let rootTurnText = "";                    // the root agent's latest message this turn, kept so the DONE
+                                            // check survives the step.ended that empties `said` first
   const recent: string[] = [];             // keys of the last REPEAT_WINDOW calls
   const jobs = new Map<string, { kind: string; label: string }>(); // background jobs still running
   const maxSubagents = opts.maxSubagents ?? MAX_SUBAGENTS;
@@ -450,7 +452,13 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       case "session.step.ended": {
         // A step that ended without a tool call: the words were a message (a summary, a conclusion).
         const text = said.get(String(sid ?? rootSession));
-        if (text) { said.delete(String(sid ?? rootSession)); store.logEvent(id, "agent.said", { text: text.slice(0, 2000) }); }
+        if (text) {
+          said.delete(String(sid ?? rootSession));
+          store.logEvent(id, "agent.said", { text: text.slice(0, 2000) });
+          // This step.ended fires before the turn's execution.succeeded and empties `said`, so keep the
+          // root agent's words here — otherwise turnEnded sees nothing and misses a final "DONE".
+          if (String(sid ?? rootSession) === rootSession) rootTurnText = text;
+        }
         break;
       }
       case "session.tool.called": {
@@ -573,8 +581,11 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       case "session.execution.succeeded":
         if (d.sessionID === rootSession && !ended) {
           const last = said.get(rootSession);
-          if (last) { said.delete(rootSession); store.logEvent(id, "agent.said", { text: last.slice(0, 2000) }); }
-          turnEnded(last);
+          if (last) { said.delete(rootSession); store.logEvent(id, "agent.said", { text: last.slice(0, 2000) }); rootTurnText = last; }
+          // Use the turn's last message whether it arrived here or in an earlier step.ended, so a final
+          // "DONE" is never missed. Clear it so a resumed turn starts fresh and can't finish on stale text.
+          turnEnded(rootTurnText || last);
+          rootTurnText = "";
         }
         break;
       case "session.execution.failed":

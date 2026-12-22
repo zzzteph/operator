@@ -16,8 +16,14 @@ function harness(id: string) {
   let ends = 0;
   const act = { reject() {}, cancelForm() {}, steer() {}, resume(_s: string, t: string) { resumes.push(t); }, allow() {}, briefChild() {} };
   const h = eventHandler(id, ROOT, () => { ends++; }, act);
-  const done = () => { // one DONE turn
+  // One DONE turn in the real engine order: the agent does some work, then its final DONE arrives as a
+  // message step (step.ended) BEFORE execution.succeeded — the step.ended empties the text buffer, so
+  // this is exactly the sequence that used to make the run miss the DONE and loop on run.continue.
+  const done = () => {
+    h({ type: "session.tool.called", data: { sessionID: ROOT, id: "t" + Math.random(), input: {} } });
+    h({ type: "session.tool.success", data: { sessionID: ROOT, id: "t", content: [] } });
     h({ type: "session.text.ended", data: { sessionID: ROOT, text: "DONE\nfinal summary" } });
+    h({ type: "session.step.ended", data: { sessionID: ROOT } });
     h({ type: "session.execution.succeeded", data: { sessionID: ROOT } });
   };
   return { resumes, ends: () => ends, done };
@@ -55,6 +61,16 @@ store.setStatus(c, "running");
 const HC = harness(c);
 HC.done();
 ok("C: DONE with no open leads finishes at once", HC.ends() === 1 && HC.resumes.length === 0 && store.getSession(c)?.status === "done");
+
+// --- Scenario D: regression — a DONE delivered as a message step (the real engine order) must END
+// the run, not be missed and answered with run.continue. Before the fix this looped: the agent said
+// DONE many times and the run only stopped by luck. Here the FIRST DONE must finish, with no resume. ---
+const dsess = store.createSession({ title: "d", goalText: "g", scopeJson: "[]", configJson: "{}" });
+store.setStatus(dsess, "running");
+const HD = harness(dsess);
+HD.done(); // work, then DONE as a step.ended before execution.succeeded
+ok("D: DONE-as-message-step finishes on the first try", HD.ends() === 1 && store.getSession(dsess)?.status === "done");
+ok("D: it was NOT nudged to continue", HD.resumes.length === 0);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
