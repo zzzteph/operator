@@ -355,6 +355,7 @@ const server = Bun.serve({
           return json({ ok: true });
         }
 
+        if (sub === "plan" && req.method === "GET") return json(store.planView(id));
         if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));
         if (sub === "findings" && req.method === "GET") return json(store.queryFindings(id, pageParams(u)));
         if (sub === "assets" && req.method === "GET") return json(store.queryAssets(id, pageParams(u)));

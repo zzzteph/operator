@@ -1,0 +1,86 @@
+// The planner/coverage ledger. Pure logic (checklist keys, phase derivation, the gate decision)
+// plus a store round-trip (targets + coverage cells → planView). No engine, no network.
+//   OPERATOR_DB=<scratch>/x.db bun run test/plan.ts
+import {
+  RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate, type PlanState,
+} from "../src/plan";
+import * as store from "../src/store";
+
+let pass = 0, fail = 0;
+const ok = (name: string, cond: boolean) => { if (cond) { pass++; } else { fail++; console.log("FAIL:", name); } };
+
+// ---- checklist shape ----
+ok("recon checklist has 6 classes", RECON_KEYS.length === 6 && RECON_KEYS.includes("subdomains") && RECON_KEYS.includes("cluster"));
+ok("app checklist has 8 classes", APP_KEYS.length === 8 && APP_KEYS.includes("route_discovery") && APP_KEYS.includes("known_cve"));
+ok("recon and app classes don't overlap", !RECON_KEYS.some((k) => APP_KEYS.includes(k)));
+
+// ---- pendingOf ----
+ok("pendingOf drops covered keys", JSON.stringify(pendingOf(APP_KEYS, ["route_discovery", "ssrf"])) === JSON.stringify(APP_KEYS.filter((k) => k !== "route_discovery" && k !== "ssrf")));
+ok("pendingOf with all covered is empty", pendingOf(APP_KEYS, APP_KEYS).length === 0);
+
+// ---- derivePhase ----
+const reconState: PlanState = { reconPending: RECON_KEYS.slice(), targets: [] };
+ok("phase: nothing done → recon", derivePhase(reconState) === "recon");
+ok("phase: recon done but no targets → recon", derivePhase({ reconPending: [], targets: [] }) === "recon");
+ok("phase: recon done + a pending target → testing", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: [], pending: ["injection"] }] }) === "testing");
+ok("phase: recon done + all targets covered → correlation", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: APP_KEYS, pending: [] }] }) === "correlation");
+ok("phase: a target still pending holds it in testing", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: APP_KEYS, pending: [] }, { id: "t2", name: "y", covered: [], pending: ["ssrf"] }] }) === "testing");
+
+// ---- coverageGate ----
+const gRecon = coverageGate(reconState);
+ok("gate(recon): blocked", gRecon.blocked && gRecon.phase === "recon");
+ok("gate(recon): message points at recon + target_add", /recon/i.test(gRecon.message!) && /target_add/.test(gRecon.message!));
+
+const gTest = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: ["route_discovery"], pending: ["injection", "ssrf"] }] });
+ok("gate(testing): blocked and focuses the pending target", gTest.blocked && gTest.phase === "testing" && gTest.focus === "tA");
+ok("gate(testing): names the target and its pending classes", gTest.message!.includes("portal") && gTest.message!.includes("injection") && gTest.message!.includes("ssrf"));
+
+const gTestDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [] }] });
+ok("gate(correlation, first): blocked, pushes the correlation pass", gTestDone.blocked && gTestDone.phase === "correlation" && /correlat/i.test(gTestDone.message!));
+const gCorrDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [] }] }, { correlationNudged: true });
+ok("gate(correlation, after nudge): no longer blocked", !gCorrDone.blocked && gCorrDone.phase === "correlation");
+
+// ---- store round-trip ----
+store.open();
+const sid = store.createSession({ title: "plan", goalText: "g", scopeJson: JSON.stringify([{ kind: "wildcard", value: "*.example.com" }]), configJson: "{}" });
+
+// recon coverage accumulates and shrinks the pending set
+store.recordCoverage(sid, { targetId: RECON_TARGET, cls: "subdomains", outcome: "clean", evidence: "subfinder run" });
+let v = store.planView(sid);
+ok("store: recon class recorded shows covered", v.recon.covered.includes("subdomains") && !v.recon.pending.includes("subdomains"));
+ok("store: phase still recon (checklist incomplete, no targets)", v.phase === "recon");
+
+for (const k of RECON_KEYS) store.recordCoverage(sid, { targetId: RECON_TARGET, cls: k, outcome: "clean", evidence: "x" });
+v = store.planView(sid);
+ok("store: full recon checklist → no recon pending", v.recon.pending.length === 0);
+ok("store: recon done but no targets keeps phase recon", v.phase === "recon");
+
+const tid = store.addTarget(sid, { name: "customer portal", kind: "app", hosts: ["app.example.com"], tech: "Django" });
+ok("store: target listed", store.listTargets(sid).some((t) => t.id === tid && t.name === "customer portal"));
+v = store.planView(sid);
+ok("store: a pending target moves phase to testing", v.phase === "testing" && v.targets[0].pending.length === APP_KEYS.length);
+
+// a 'found' cell counts as covered (examined), not pending
+store.recordCoverage(sid, { targetId: tid, cls: "injection", outcome: "found", evidence: "finding_xyz" });
+v = store.planView(sid);
+ok("store: a 'found' cell counts as covered", v.targets[0].covered.includes("injection") && !v.targets[0].pending.includes("injection"));
+
+// 'na' with a note also covers, and the note is kept on the target
+store.recordCoverage(sid, { targetId: tid, cls: "ssrf", outcome: "na", note: "no outbound features" });
+store.appendTargetNote(sid, tid, "[ssrf] no outbound features");
+v = store.planView(sid);
+ok("store: 'na' cell counts as covered", v.targets[0].covered.includes("ssrf"));
+ok("store: target note is retained", v.targets[0].note.includes("no outbound features"));
+
+// cover the rest → phase correlation
+for (const k of APP_KEYS) store.recordCoverage(sid, { targetId: tid, cls: k, outcome: "clean", evidence: "e" });
+v = store.planView(sid);
+ok("store: all app classes covered → correlation", v.phase === "correlation" && v.targets[0].pending.length === 0);
+
+// upsert: re-recording a class overwrites, doesn't duplicate
+const before = store.coverageCells(sid).length;
+store.recordCoverage(sid, { targetId: tid, cls: "injection", outcome: "clean", evidence: "re-tested" });
+ok("store: re-recording a class upserts (no duplicate)", store.coverageCells(sid).length === before);
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

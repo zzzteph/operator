@@ -17,6 +17,7 @@ import * as store from "./store.ts";
 import * as log from "./log.ts";
 import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
+import * as plan from "./plan.ts";
 
 interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; dispose?: () => void; }
 const running = new Map<string, Running>();
@@ -99,6 +100,24 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `  • operator_screenshot_attach for browser evidence (drive chromium yourself; save a PNG, attach its path).`,
     `  • operator_scope_get to read the current scope (it can change mid-run).`,
     ``,
+    `HOW THIS RUN IS STRUCTURED — operator keeps a coverage board so you never lose the thread on a large scope.`,
+    `Work in three phases, and call operator_plan_get whenever you are deciding what to do next: it is your to-do`,
+    `list and your external memory, so pull it rather than trying to hold the whole picture in your head.`,
+    `  1. RECON. Enumerate the surface (the discovery steps above), and record each recon check on target "recon"`,
+    `     with operator_coverage_record: ${plan.RECON_KEYS.join(", ")}. Then group the live in-scope apps into`,
+    `     targets with operator_target_add — one per application or per cluster of identical apps, NOT one per raw`,
+    `     host (a whole range of the same product is one target).`,
+    `  2. TESTING. Work the targets one at a time. On each, cover every class and record it with`,
+    `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested, no issue — cite the`,
+    `     operator_http_request exchange id or the exact command that shows you tested it), found (and record the`,
+    `     finding), or na (does not apply — say why). Recording a class is how operator knows it was examined; a`,
+    `     class left blank counts as untested and the run will send you back to it.`,
+    `  3. CORRELATION. Once every target is covered, look across them — shared stacks, one SSO/IdP, reused`,
+    `     credentials, dev↔prod pairs — and chain what combines into more impact with operator_chain_record.`,
+    `This checklist is a floor, not a script: the minimum you must examine and prove you examined, never the limit`,
+    `of what to try — keep driving your own strongest leads in parallel. The run will not end while a target has`,
+    `uncovered classes, so when one genuinely does not apply, mark it na with a reason instead of leaving it blank.`,
+    ``,
     `Before you record a finding, turn on yourself and try to break the claim. The proof has to show the attacker's`,
     `goal actually reached, end to end — data really returned, a command really run with its output, another user's`,
     `resource really read or changed — not that a vulnerable-looking pattern or a matching version is present. Argue the`,
@@ -122,8 +141,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `flooding the network or the local DNS resolver breaks your own connection to the model.`,
     ``,
     `You can run several subagents in parallel (the subagent tool). Give each one a cluster of related applications to`,
-    `work as a batch — not a random pile of hosts — plus the context it needs; they report back on their own, so keep`,
-    `working or call the wait tool. operator caps them at ${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
+    `work as a batch — not a random pile of hosts — plus the context it needs and the target id it covers, so it can`,
+    `record coverage on it; they report back on their own, so keep working or call the wait tool. operator caps them at`,
+    `${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
     `Every subagent stays in this same scope and records through the operator_* tools.`,
     ``,
     `What this run is judged on is confirmed findings with evidence, not activity. A catalogue of endpoints, a pile of`,
@@ -146,8 +166,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `it as an outcome — operator_note_write "blocked: <app> needs credentials to test its functionality" and abandon`,
     `that hypothesis with that reason — so the gap is visible instead of silently skipped.`,
     ``,
-    `Finish only when the goal is covered across the whole scope — every in-scope application actually tested, not`,
-    `merely listed — then reply with DONE on the first line, followed by your final summary. Stay strictly in scope. Begin.`,
+    `Finish only when the goal is covered across the whole scope — every registered target actually tested and its`,
+    `checklist covered (operator_plan_get shows what is still open), not merely listed — then reply with DONE on the`,
+    `first line, followed by your final summary. Stay strictly in scope. Begin.`,
   ].join("\n");
 }
 
@@ -174,7 +195,9 @@ export function childBrief(scope: ScopeEntry[]): string {
     `Cataloguing endpoints is not the job; confirming and proving issues is. A slice you only enumerated is not done.`,
     `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
     `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
-    `operator_hypothesis_create/update, operator_asset_record, operator_note_write. Work only on the slice your`,
+    `operator_hypothesis_create/update, operator_asset_record, operator_note_write. If your caller gave you a target`,
+    `id, record what you examined on it per class with operator_coverage_record (clean with evidence / found / na`,
+    `with a reason) as you finish each, so the coverage board reflects your slice. Work only on the slice your`,
     `caller gave you; when you are done, reply with a short summary of what you found.`,
   ].join("\n");
 }
@@ -332,6 +355,7 @@ export const DRIFT_AT = 40;      // this many tool calls without recording anyth
 export const RECON_CHECK = 50;   // tool calls between recon-vs-exploit balance checks
 export const RECON_SPRAY = 80;   // this many new endpoints/hosts catalogued in a window with nothing newly confirmed → nudge toward depth
 export const FINISH_GATE_MAX = 3; // times a DONE is pushed back while hypotheses are still untested, before it's allowed through
+export const COVERAGE_STALL_MAX = 3; // consecutive DONEs with NO new coverage before the coverage gate lets the run end anyway
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
 export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
@@ -346,6 +370,13 @@ export function unfinishedNudge(count: number, titles: string[]): string {
     `one now: either test the application to a result and operator_hypothesis_update it to confirmed or refuted with ` +
     `evidence, or — if you are deliberately not pursuing it — update it to abandoned with a one-line reason (for a ` +
     `login-gated app with no credentials, that reason is "needs credentials"). Reply DONE again only once none are left proposed.`;
+}
+
+// The coverage gate sends this when the agent says DONE while the checklist is not covered. It
+// carries only the single next step (plan.coverageGate already picked it) — never the whole ledger,
+// which the agent pulls on demand with operator_plan_get. Keeps the push-back cheap in tokens.
+export function coverageNudge(dec: plan.GateDecision): string {
+  return `operator: ${dec.message}`;
 }
 
 // Same input regardless of key order; a timeout change doesn't make it a different call.
@@ -373,11 +404,39 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let worked = 0;      // tool calls since the agent last ended its turn and was asked to carry on
   let waiting = false; // the agent ended its turn while background jobs were still running
   let ended = false;
-  let finishBlocks = 0; // times the finish-gate has pushed a DONE back for untested hypotheses
+  let finishBlocks = 0;      // times the finish-gate has pushed a DONE back for untested hypotheses
+  let correlationNudged = false; // the coverage gate has pushed once toward the correlation pass
+  let covStall = 0, lastCovSig = ""; // consecutive DONEs with no new coverage → eventually let it end
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const n = (x: unknown) => Number(x) || 0;
+  const scopeEmpty = () => { try { return (JSON.parse(store.getSession(id)?.scope_json || "[]") as unknown[]).length === 0; } catch { return true; } };
   const finish = () => {
     if (ended) return;
+    // Coverage gate (plan.ts): the finish-gate's bigger sibling. Won't let the run end while the
+    // checklist has uncovered cells — instead of "500 hosts, now what?", it hands the agent the one
+    // concrete next target/class. Skipped when scope is empty (nothing to cover). Never traps: if the
+    // agent keeps saying DONE with no new coverage in between, it's allowed through after a few tries,
+    // leaving the gaps visible in the ledger. Only when there's a way to resume the run (unattended).
+    if (act?.resume && !scopeEmpty()) {
+      let view: ReturnType<typeof store.planView> | undefined;
+      try { view = store.planView(id); } catch {}
+      if (view) {
+        const dec = plan.coverageGate(view.state, { correlationNudged });
+        if (dec.blocked) {
+          const sig = `${dec.phase}|${view.state.reconPending.length}|` +
+            view.state.targets.map((t) => t.pending.length).join(",");
+          if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
+          if (covStall < COVERAGE_STALL_MAX) {
+            if (dec.phase === "correlation") correlationNudged = true;
+            waiting = false; clearTimeout(wakeTimer);
+            store.logEvent(id, "guard.coverage", { phase: dec.phase, focus: dec.focus, targets: view.state.targets.length });
+            act.resume(rootSession, coverageNudge(dec));
+            return;
+          }
+          store.logEvent(id, "guard.coverage.stalled", { phase: dec.phase });
+        }
+      }
+    }
     // Finish-gate: don't let the run end while the agent's own hypotheses are still untested —
     // send it back to drive each to a result (or abandon it with a reason). Capped so a stubborn
     // agent can't be trapped forever; only when there's a way to resume it (unattended continue).

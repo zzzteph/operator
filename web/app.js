@@ -890,6 +890,7 @@ async function profilesView() {
 // ---------------- session workspace ----------------
 const TABS = [
   ["overview", "Overview", null],
+  ["plan", "Plan", (c) => c.targets],
   ["findings", "Findings", (c) => c.findings],
   ["hypotheses", "Hypotheses", (c) => c.hypotheses],
   ["paths", "Attack paths", (c) => c.chains],
@@ -1078,7 +1079,7 @@ function goTab(tab, opts = {}) {
 function renderTab() {
   liveRefresh = () => {};
   const b = $("tab-body");
-  const r = ({ overview: renderOverview, findings: renderFindings, hypotheses: renderHypotheses, paths: renderPaths,
+  const r = ({ overview: renderOverview, plan: renderPlan, findings: renderFindings, hypotheses: renderHypotheses, paths: renderPaths,
      endpoints: renderEndpoints, evidence: renderEvidence, activity: renderActivity })[cur.tab](b);
   if (r && r.catch) r.catch((e) => { b.innerHTML = `<div class="banner err"><div class="msg">${esc(e.message)}</div></div>`; });
 }
@@ -1282,6 +1283,8 @@ function describe(e) {
   if (t === "chain.record") return ["chain", "Attack path recorded"];
   if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
   if (t === "asset.record") return ["", `${plural(p.count || 0, "asset")} recorded`];
+  if (t === "target.add") return ["sub", `Target registered <b>${esc(short(p.name || "", 120))}</b>${p.kind && p.kind !== "app" ? ` <span class="muted">· ${esc(p.kind)}</span>` : ""}`];
+  if (t === "coverage.record") return ["ok", `Checklist · <b>${esc(p.class || "")}</b> ${p.outcome === "found" ? "finding" : p.outcome === "na" ? "n/a" : "clean"}${p.target && p.target !== "recon" ? "" : " <span class=\"muted\">· recon</span>"}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
   if (t === "demo.seed") return ["", `Demo data loaded (${num(p.n)} endpoints)`];
@@ -1303,6 +1306,8 @@ function describe(e) {
   if (t === "guard.drift") return ["warn", `<b>${num(p.calls)} tool calls with nothing recorded</b> — told the agent to take stock and pick the next lead`];
   if (t === "guard.recon") return ["warn", `<b>${num(p.newAssets)} endpoints catalogued, nothing confirmed</b> — told the agent to stop enumerating and exploit a concrete app`];
   if (t === "guard.unfinished") return ["warn", `<b>Said DONE with ${num(p.proposed)} ${p.proposed === 1 ? "lead" : "leads"} still untested</b> — sent it back to test or abandon each before finishing`];
+  if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next target${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
+  if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
   if (t === "guard.question") return ["warn", `<b>Asked a question</b>${p.title ? ` “${esc(short(p.title, 200))}”` : ""} — nobody answers during a run; told to decide and carry on`];
   if (t === "guard.quiet") return p.jobs?.length
@@ -1650,6 +1655,62 @@ function hypItem(h, shots) {
 
 // ---- attack paths: each recorded chain as a numbered stepper ending in its impact,
 // with the hypotheses it builds on named, not just referenced by id.
+// ---- plan: the coverage board. Phase strip + recon checklist + per-target per-class coverage.
+// Pull-based mirror of the agent's operator_plan_get; the server derives the phase so this stays
+// a dumb view. Short display labels live here; the canonical keys/order are plan.ts.
+const PLAN_RECON = [["subdomains", "Subdomains"], ["resolve_probe", "Resolve & probe"], ["ports", "Ports & services"],
+  ["wayback", "Wayback URLs"], ["js_secrets", "JS / secrets"], ["cluster", "Cluster into apps"]];
+const PLAN_APP = [["route_discovery", "Routes"], ["authn_authz", "Auth & SSO"], ["access_control", "Access control"],
+  ["injection", "Injection"], ["ssrf", "SSRF"], ["business_logic", "Business logic"], ["misconfig", "Misconfig"], ["known_cve", "Known CVEs"]];
+const PLAN_PHASES = [["recon", "Recon"], ["testing", "Testing"], ["correlation", "Correlation"]];
+const COV_WORD = { clean: "clean", found: "finding", na: "n/a" };
+function covClass(outcome) { return outcome === "found" ? "cov-found" : outcome === "na" ? "cov-na" : outcome === "clean" ? "cov-clean" : "cov-pending"; }
+function classChips(template, cells) {
+  const by = Object.fromEntries((cells || []).map((c) => [c.class, c]));
+  return `<div class="cov-chips">${template.map(([k, label]) => {
+    const cell = by[k];
+    const title = cell ? `${label}: ${COV_WORD[cell.outcome] || cell.outcome}${cell.evidence ? ` — ${cell.evidence}` : ""}${cell.note ? ` (${cell.note})` : ""}` : `${label}: not covered yet`;
+    return `<span class="cov ${covClass(cell?.outcome)}" title="${esc(title)}">${esc(label)}</span>`;
+  }).join("")}</div>`;
+}
+async function renderPlan(b) {
+  liveRefresh = debounce(() => { if (cur.tab === "plan") renderPlan(b).catch(() => {}); }, 800);
+  if (!b.children.length) b.innerHTML = `<p class="muted">Loading…</p>`;
+  const v = await api(`/api/sessions/${cur.id}/plan`);
+  if (!v.targets.length && !v.recon.covered.length) {
+    b.innerHTML = emptyState(I.target,
+      v.recon && cur.session.status === "running" ? "The agent hasn't started the checklist yet" : "No plan yet",
+      "operator keeps a coverage board. In recon the agent records discovery checks and registers each in-scope app as a target; then it works every risk class on each target before the run can finish. It fills in as the agent calls its planner tools.");
+    return;
+  }
+  const open = v.targets.filter((t) => t.pending.length);
+  const done = v.targets.filter((t) => !t.pending.length);
+  const phaseStrip = `<div class="phase-strip">${PLAN_PHASES.map(([k, label], i) =>
+    `<span class="phase ${v.phase === k ? "on" : ""}">${i + 1}. ${label}</span>`).join('<span class="phase-sep">→</span>')}</div>`;
+  const targetCard = (t) => `
+    <div class="tgt">
+      <div class="tgt-head"><span class="tgt-name">${esc(t.name)}</span>
+        <span class="tgt-meta">${t.pending.length ? `${t.covered.length}/${PLAN_APP.length} covered` : "fully covered"}${t.tech ? ` · ${esc(t.tech)}` : ""}${t.hosts && t.hosts.length ? ` · ${plural(t.hosts.length, "host")}` : ""}</span></div>
+      ${classChips(PLAN_APP, t.cells)}
+      ${t.note ? `<div class="tgt-note">${esc(t.note)}</div>` : ""}</div>`;
+  b.innerHTML = `
+    <section class="card"><div class="card-body">
+      ${phaseStrip}
+      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes; a class that doesn't apply is marked <b>n/a</b> with a reason.</p>
+    </div></section>
+    <section class="card"><div class="card-head"><h2 class="card-title">Recon checklist</h2>
+      <span class="n">${v.recon.covered.length}/${PLAN_RECON.length}</span></div>
+      <div class="card-body">${classChips(PLAN_RECON, v.recon.cells)}</div></section>
+    <section class="card"><div class="card-head"><h2 class="card-title">Targets</h2>
+      <span class="n">${open.length} open · ${done.length} covered</span></div>
+      <div class="card-body flush">
+        ${v.targets.length ? `
+          ${open.length ? `<div class="tgt-group"><p class="sec-h">Open</p>${open.map(targetCard).join("")}</div>` : ""}
+          ${done.length ? `<div class="tgt-group"><p class="sec-h">Covered</p>${done.map(targetCard).join("")}</div>` : ""}`
+          : `<p class="muted" style="padding:16px">No targets registered yet. In recon the agent groups the live in-scope apps into targets, one per app or cluster.</p>`}
+      </div></section>`;
+}
+
 async function renderPaths(b) {
   const seen = cur.counts.chains;
   liveRefresh = debounce(() => {

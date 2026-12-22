@@ -9,6 +9,7 @@ import * as log from "./log.ts";
 import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
+import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, type PlanState } from "./plan.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -121,6 +122,25 @@ function migrate(d: Database) {
   CREATE TABLE IF NOT EXISTS bb_meta (
     platform TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0
   );
+  -- Coverage ledger (see plan.ts). A target is one application/cluster the agent registers
+  -- after recon; coverage records what it examined per risk class. Together they let the
+  -- orchestrator derive the phase and refuse to end a run with uncovered checks.
+  CREATE TABLE IF NOT EXISTS targets (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'app', hosts_json TEXT NOT NULL DEFAULT '[]',
+    tech TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  -- One cell per (session, target, risk class). target_id 'recon' is the virtual global
+  -- recon target. outcome is clean | found | na; a recorded cell counts as covered whatever
+  -- the outcome, so an absent finding is never read as "not tested".
+  CREATE TABLE IF NOT EXISTS coverage (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL, class TEXT NOT NULL, outcome TEXT NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, target_id, class)
+  );
+  CREATE INDEX IF NOT EXISTS idx_target_session ON targets(session_id, created_at);
   `);
   // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
@@ -649,6 +669,7 @@ export function counts(sessionId: string) {
     assets: one(`SELECT COUNT(*) n FROM assets WHERE session_id=?`),
     chains: one(`SELECT COUNT(*) n FROM chains WHERE session_id=?`),
     screenshots: one(`SELECT COUNT(*) n FROM screenshots WHERE session_id=?`),
+    targets: one(`SELECT COUNT(*) n FROM targets WHERE session_id=?`),
   };
 }
 
@@ -709,6 +730,82 @@ export function getScreenshot(sessionId: string, id: string) {
     { id: string; path: string; caption: string } | null;
 }
 
+// ---- coverage ledger (targets + coverage cells; see plan.ts) ----
+export interface TargetRow {
+  id: string; session_id: string; name: string; kind: string;
+  hosts_json: string; tech: string; note: string; created_at: number; updated_at: number;
+}
+export interface CoverageRow {
+  session_id: string; target_id: string; class: string;
+  outcome: string; evidence: string; note: string; updated_at: number;
+}
+
+export function addTarget(sessionId: string, t: { name: string; kind?: string; hosts?: string[]; tech?: string; note?: string }): string {
+  const id = uid("tgt"), ts = now();
+  open().query(`INSERT INTO targets (id,session_id,name,kind,hosts_json,tech,note,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run(id, sessionId, t.name, t.kind ?? "app", JSON.stringify(t.hosts ?? []), t.tech ?? "", t.note ?? "", ts, ts);
+  return id;
+}
+export function listTargets(sessionId: string): TargetRow[] {
+  return open().query(`SELECT * FROM targets WHERE session_id=? ORDER BY created_at`).all(sessionId) as TargetRow[];
+}
+export function getTarget(sessionId: string, id: string): TargetRow | null {
+  return open().query(`SELECT * FROM targets WHERE session_id=? AND id=?`).get(sessionId, id) as TargetRow | null;
+}
+/** Append a line to a target's running knowledge note (what we learned, for the correlation pass). */
+export function appendTargetNote(sessionId: string, id: string, line: string) {
+  const d = open();
+  const row = d.query(`SELECT note FROM targets WHERE session_id=? AND id=?`).get(sessionId, id) as { note: string } | null;
+  if (!row) return;
+  const note = row.note ? `${row.note}\n${line}` : line;
+  d.query(`UPDATE targets SET note=?, updated_at=? WHERE session_id=? AND id=?`).run(note, now(), sessionId, id);
+}
+/** Upsert one coverage cell (session, target, class). Overwrites an earlier mark for the same cell. */
+export function recordCoverage(sessionId: string, c: { targetId: string; cls: string; outcome: string; evidence?: string; note?: string }) {
+  open().query(`INSERT INTO coverage (session_id,target_id,class,outcome,evidence,note,updated_at)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(session_id,target_id,class) DO UPDATE SET
+                  outcome=excluded.outcome, evidence=excluded.evidence, note=excluded.note, updated_at=excluded.updated_at`)
+    .run(sessionId, c.targetId, c.cls, c.outcome, c.evidence ?? "", c.note ?? "", now());
+}
+export function coverageCells(sessionId: string): CoverageRow[] {
+  return open().query(`SELECT * FROM coverage WHERE session_id=? ORDER BY target_id, class`).all(sessionId) as CoverageRow[];
+}
+
+/** Assemble the full plan view: the recon checklist, every target with its coverage, and the
+ *  derived phase. Shared by the recorder's plan_get tool, the server's plan endpoint, and the
+ *  orchestrator's coverage gate, so all three agree. */
+export function planView(sessionId: string) {
+  const cells = coverageCells(sessionId);
+  const byTarget = new Map<string, CoverageRow[]>();
+  for (const c of cells) {
+    const a = byTarget.get(c.target_id) ?? [];
+    a.push(c); byTarget.set(c.target_id, a);
+  }
+  const reconCells = byTarget.get(RECON_TARGET) ?? [];
+  const reconCovered = reconCells.map((c) => c.class);
+  const targets = listTargets(sessionId).map((t) => {
+    const tc = byTarget.get(t.id) ?? [];
+    const covered = tc.map((c) => c.class);
+    return {
+      id: t.id, name: t.name, kind: t.kind, tech: t.tech, note: t.note,
+      hosts: JSON.parse(t.hosts_json || "[]") as string[],
+      cells: tc.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })),
+      covered, pending: pendingOf(APP_KEYS, covered),
+    };
+  });
+  const state: PlanState = {
+    reconPending: pendingOf(RECON_KEYS, reconCovered),
+    targets: targets.map((t) => ({ id: t.id, name: t.name, covered: t.covered, pending: t.pending })),
+  };
+  return {
+    phase: derivePhase(state),
+    recon: { covered: reconCovered, pending: state.reconPending, cells: reconCells.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })) },
+    targets, state,
+  };
+}
+
 export function eventsSince(sessionId: string, afterId = 0, limit = 200) {
   return open().query(`SELECT * FROM events WHERE session_id=? AND id>? ORDER BY id LIMIT ?`)
     .all(sessionId, afterId, limit);
@@ -722,6 +819,8 @@ export function exportAll(sessionId: string) {
     session: getSession(sessionId), counts: counts(sessionId),
     hypotheses: all("hypotheses"), findings: all("findings"), chains: all("chains"),
     screenshots: all("screenshots"), assets: all("assets"), exchanges: all("exchanges"),
+    targets: all("targets"), plan: planView(sessionId),
+    coverage: d.query(`SELECT * FROM coverage WHERE session_id=? ORDER BY target_id, class`).all(sessionId),
     events: d.query(`SELECT * FROM events WHERE session_id=? ORDER BY id`).all(sessionId),
   };
 }

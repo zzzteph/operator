@@ -14,6 +14,10 @@ import { z } from "zod";
 import * as store from "./store.ts";
 import { SCOPE_RULES, inScope, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 import { fmtBytes, sendHttp } from "./http-evidence.ts";
+import {
+  RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
+  derivePhase, type Phase,
+} from "./plan.ts";
 
 const SESSION = process.env.OPERATOR_SESSION;
 if (!SESSION) { console.error("recorder-mcp: OPERATOR_SESSION not set"); process.exit(1); }
@@ -192,6 +196,111 @@ server.registerTool("note_write", {
 }, async ({ text }) => {
   store.logEvent(SESSION!, "note", { text }, "note_write");
   return ok("noted");
+});
+
+// ---- the coverage ledger: external memory that keeps the run moving through its checklist ----
+const PHASE_BLURB: Record<Phase, string> = {
+  recon: "RECON — enumerate the surface and record each recon check, then register the live apps as targets.",
+  testing: "TESTING — work the targets one at a time; cover every risk class on each before you finish.",
+  correlation: "CORRELATION — every target is covered; now look across them for shared stacks/SSO/creds and chain.",
+};
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+// The board is deliberately compact: markers, not evidence; covered targets collapse to one line;
+// notes are clipped. The full ledger (evidence, exchanges) lives in SQLite and is never rendered
+// here, so pulling the board stays cheap however large the scope grows.
+function renderBoard(): string {
+  const v = store.planView(SESSION!);
+  const phase = derivePhase(v.state);
+  const rc = RECON_CLASSES.map((c) => `  ${v.recon.covered.includes(c.key) ? "[x]" : "[ ]"} ${c.key}`).join("  ");
+  const open = v.targets.filter((t) => t.pending.length > 0);
+  const done = v.targets.filter((t) => t.pending.length === 0);
+  let tgts: string;
+  if (!v.targets.length) {
+    tgts = "  (none registered yet — use operator_target_add)";
+  } else {
+    const openLines = open.slice(0, 30).map((t) => {
+      const cells = APP_CLASSES.map((c) => {
+        const cell = t.cells.find((x) => x.class === c.key);
+        return `${cell ? (cell.outcome === "found" ? "[!]" : cell.outcome === "na" ? "[-]" : "[x]") : "[ ]"}${c.key}`;
+      }).join(" ");
+      return `  • ${t.name} (${t.id})${t.tech ? ` — ${clip(t.tech, 50)}` : ""}  [${t.covered.length}/${APP_CLASSES.length}]\n    ${cells}${t.note ? `\n    note: ${clip(t.note.replace(/\n/g, " / "), 180)}` : ""}`;
+    });
+    if (open.length > 30) openLines.push(`  …and ${open.length - 30} more targets with open checks`);
+    const doneLines = done.slice(0, 40).map((t) =>
+      `  ✓ ${t.name} (${t.id}) [${APP_CLASSES.length}/${APP_CLASSES.length}]${t.note ? ` — ${clip(t.note.replace(/\n/g, " / "), 120)}` : ""}`);
+    if (done.length > 40) doneLines.push(`  …and ${done.length - 40} more fully-covered targets`);
+    tgts = [...openLines, ...doneLines].join("\n") || "  (none)";
+  }
+  return [
+    `PHASE: ${phase}  (open targets: ${open.length}, covered: ${done.length})`,
+    PHASE_BLURB[phase],
+    ``,
+    `RECON CHECKLIST (target "${RECON_TARGET}") — [x] done, [ ] pending:`,
+    rc,
+    ``,
+    `TARGETS — per-app checklist, [x] clean · [!] finding · [-] n/a · [ ] pending:`,
+    tgts,
+  ].join("\n");
+}
+
+server.registerTool("plan_get", {
+  title: "Read the coverage board",
+  description: "Show the current phase, the recon checklist, and every target with its per-app checklist. " +
+    "This is your external memory and your to-do list: call it whenever you are deciding what to do next, " +
+    "especially after enumeration, so you work through the targets instead of stalling on a long host list.",
+  inputSchema: {},
+}, async () => ok(renderBoard()));
+
+server.registerTool("target_add", {
+  title: "Register a target to test",
+  description: "After recon, register one application (or one cluster of like applications) as a target to work " +
+    "through. Register targets at application/cluster granularity — one per app or per group of identical apps — " +
+    "NOT one per raw host. Each target carries the per-app checklist you must cover. Returns its id.",
+  inputSchema: {
+    name: z.string().describe("Short name, e.g. \"customer portal\" or \"TYPO3 marketing sites (x12)\""),
+    kind: z.enum(["app", "cluster", "host"]).optional(),
+    hosts: z.array(z.string()).optional().describe("The hosts/urls this target covers"),
+    tech: z.string().optional().describe("Stack/fingerprint, e.g. \"Django + nginx, PostgreSQL\""),
+    note: z.string().optional().describe("What you already know about it (seeds the correlation pass)"),
+  },
+}, async ({ name, kind, hosts, tech, note }) => {
+  const id = store.addTarget(SESSION!, { name, kind, hosts, tech, note });
+  store.logEvent(SESSION!, "target.add", { id, name, kind: kind ?? "app" }, "target_add");
+  return ok(`target ${id} — "${name}". Cover these on it with operator_coverage_record: ${APP_KEYS.join(", ")}.`);
+});
+
+server.registerTool("coverage_record", {
+  title: "Record a checklist check",
+  description: "Record that you examined one risk class on a target — INCLUDING when you found nothing, so an " +
+    "absent finding is never read as untested. outcome: 'clean' (tested, no issue — give evidence: an " +
+    "operator_http_request exchange id or the command you ran), 'found' (issue — record the finding too and " +
+    "reference it), or 'na' (not applicable — say why in note). Use target \"" + RECON_TARGET + "\" with a recon " +
+    "class during recon, or a target id with an app class during testing.",
+  inputSchema: {
+    target: z.string().describe(`A target id, or "${RECON_TARGET}" for the global recon checklist`),
+    class: z.string().describe(`Recon: ${RECON_KEYS.join("|")}. App: ${APP_KEYS.join("|")}`),
+    outcome: z.enum(["clean", "found", "na"]),
+    evidence: z.string().optional().describe("For clean/found: an exchange id, finding id, or the exact command+result that backs it"),
+    note: z.string().optional().describe("For na: why it doesn't apply. Otherwise a short line of what you learned (kept for correlation)"),
+  },
+}, async ({ target, class: cls, outcome, evidence, note }) => {
+  const recon = target === RECON_TARGET;
+  const allowed = recon ? RECON_KEYS : APP_KEYS;
+  if (!recon && !store.getTarget(SESSION!, target))
+    return refuse(`unknown target "${target}". Register it with operator_target_add first, or use "${RECON_TARGET}" for recon. See operator_plan_get.`);
+  if (!allowed.includes(cls))
+    return refuse(`"${cls}" is not a ${recon ? "recon" : "per-app"} class. Use one of: ${allowed.join(", ")}.`);
+  if (outcome === "clean" && !evidence?.trim())
+    return refuse(`a clean result needs evidence — cite the operator_http_request exchange id (or exact command and output) that shows you actually tested ${cls}. Otherwise record it as 'na' with a reason.`);
+  if (outcome === "na" && !note?.trim())
+    return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
+  store.recordCoverage(SESSION!, { targetId: target, cls, outcome, evidence, note });
+  if (!recon && note?.trim()) store.appendTargetNote(SESSION!, target, `[${cls}] ${note.trim()}`);
+  store.logEvent(SESSION!, "coverage.record", { target, class: cls, outcome }, "coverage_record");
+  const v = store.planView(SESSION!);
+  const left = recon ? v.recon.pending : (v.targets.find((t) => t.id === target)?.pending ?? []);
+  const where = recon ? "recon" : `"${v.targets.find((t) => t.id === target)?.name ?? target}"`;
+  return ok(left.length ? `recorded. Still uncovered on ${where}: ${left.join(", ")}.` : `recorded — ${where} is fully covered.`);
 });
 
 await server.connect(new StdioServerTransport());
