@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
 import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, type PlanState } from "./plan.ts";
+import { skillsForText } from "./skills.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -796,6 +797,7 @@ export function planView(sessionId: string) {
       id: t.id, name: t.name, kind: t.kind, tech: t.tech, note: t.note,
       hosts: JSON.parse(t.hosts_json || "[]") as string[],
       cells: tc.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })),
+      skills: skillsForText(`${t.tech ?? ""} ${t.note ?? ""}`).map((s) => s.id),
       covered, pending: pendingOf(APP_KEYS, covered),
     };
   });

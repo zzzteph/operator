@@ -14,6 +14,7 @@ import { badScopeLines, parseScope } from "./scope.ts";
 import * as bb from "./bugbounty.ts";
 import { listModels, verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
+import { SKILLS } from "./skills.ts";
 
 const DIR = new URL("../web/", import.meta.url).pathname;
 store.open();
@@ -118,6 +119,7 @@ const server = Bun.serve({
       const adminOnly = () => meU.role === "admin";
 
       if (p === "/api/me" && req.method === "GET") return json({ user: meU.username, role: meU.role });
+      if (p === "/api/skills" && req.method === "GET") return json({ skills: SKILLS });
       if (p === "/api/logout" && req.method === "POST") {
         const tok = auth.tokenOf(req); if (tok) auth.revoke(tok);
         return new Response(JSON.stringify({ ok: true }), {

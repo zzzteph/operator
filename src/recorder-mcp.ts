@@ -18,6 +18,7 @@ import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
   derivePhase, isDiscoveryClass, discoveryEvidenceOk, type Phase,
 } from "./plan.ts";
+import { skillsForText, getSkill, listSkills } from "./skills.ts";
 
 const SESSION = process.env.OPERATOR_SESSION;
 if (!SESSION) { console.error("recorder-mcp: OPERATOR_SESSION not set"); process.exit(1); }
@@ -249,7 +250,9 @@ function renderBoard(): string {
         const cell = t.cells.find((x) => x.class === c.key);
         return `${cell ? (cell.outcome === "found" ? "[!]" : cell.outcome === "na" ? "[-]" : "[x]") : "[ ]"}${c.key}`;
       }).join(" ");
-      return `  • ${t.name} (${t.id})${t.tech ? ` — ${clip(t.tech, 50)}` : ""}  [${t.covered.length}/${APP_CLASSES.length}]\n    ${cells}${t.note ? `\n    note: ${clip(t.note.replace(/\n/g, " / "), 180)}` : ""}`;
+      const sk = skillsForText(`${t.tech ?? ""} ${t.note ?? ""}`);
+      const skLine = sk.length ? `\n    skills: ${sk.map((s) => s.id).join(", ")} — load with operator_skill and work before marking clean` : "";
+      return `  • ${t.name} (${t.id})${t.tech ? ` — ${clip(t.tech, 50)}` : ""}  [${t.covered.length}/${APP_CLASSES.length}]\n    ${cells}${skLine}${t.note ? `\n    note: ${clip(t.note.replace(/\n/g, " / "), 180)}` : ""}`;
     });
     if (open.length > 30) openLines.push(`  …and ${open.length - 30} more targets with open checks`);
     const doneLines = done.slice(0, 40).map((t) =>
@@ -299,7 +302,35 @@ server.registerTool("target_add", {
 }, async ({ name, kind, hosts, tech, note }) => {
   const id = store.addTarget(SESSION!, { name, kind, hosts, tech, note });
   store.logEvent(SESSION!, "target.add", { id, name, kind: kind ?? "app" }, "target_add");
-  return ok(`target ${id} — "${name}". Cover these on it with operator_coverage_record: ${APP_KEYS.join(", ")}.`);
+  const matched = skillsForText(`${tech ?? ""} ${note ?? ""}`);
+  const skillLine = matched.length
+    ? ` This target matches ${matched.length === 1 ? "a skill" : "skills"}: ${matched.map((s) => s.id).join(", ")} — load ${matched.length === 1 ? "it" : "each"} with operator_skill("${matched[0]!.id}") and follow it before marking its classes clean.`
+    : "";
+  return ok(`target ${id} — "${name}". Cover these on it with operator_coverage_record: ${APP_KEYS.join(", ")}.${skillLine}`);
+});
+
+server.registerTool("skill", {
+  title: "Load an attack skill (prescriptive playbook)",
+  description: "operator ships skills: step-by-step attack playbooks for specific stacks and techniques (GraphQL, " +
+    "Auth/SSO, source & secrets, framework stacks). You are driving cheap compute — do NOT improvise deep technique. " +
+    "When a target matches a skill (operator_target_add and operator_plan_get tell you which), load it here and follow " +
+    "it exactly, through to its ESCALATE & RECORD step. Call with no argument to list every skill; call with an id or a " +
+    "tech keyword (e.g. \"graphql\", \"entra\", \"laravel\") to get the full playbook.",
+  inputSchema: {
+    query: z.string().optional().describe("A skill id or a tech keyword. Omit to list all skills."),
+  },
+}, async ({ query }) => {
+  if (!query?.trim()) {
+    const list = listSkills().map((s) => `  • ${s.id} — ${s.title}: ${s.summary}\n    triggers: ${s.match.slice(0, 8).join(", ")}`).join("\n");
+    return ok(`Available skills — load one with operator_skill("<id>"):\n${list}`);
+  }
+  const s = getSkill(query);
+  if (!s) {
+    const near = skillsForText(query).map((x) => x.id);
+    return refuse(`no skill for "${query}".${near.length ? ` Closest: ${near.join(", ")}.` : ""} Call operator_skill with no argument to list all.`);
+  }
+  store.logEvent(SESSION!, "skill.loaded", { id: s.id, title: s.title }, "skill");
+  return ok(`SKILL "${s.id}" — ${s.title}\n\n${s.body}`);
 });
 
 server.registerTool("coverage_record", {

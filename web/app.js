@@ -1301,6 +1301,7 @@ function describe(e) {
   if (t === "hypothesis.update") return ["hyp", `Hypothesis ${p.status ? `marked <b>${esc(p.status)}</b>` : "updated"}`];
   if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}${p.exchanges ? ` <span class="muted">· ${plural(p.exchanges, "exchange")} as evidence</span>` : ""}`];
   if (t === "finding.retest") return [p.reproduced ? "finding" : "warn", p.reproduced ? `Retest: <b>reproduced</b> <span class="muted">· replayed the proving request, still ${esc(String(p.new))}</span>` : `Retest: <b>NOT reproduced</b> <span class="muted">· was ${esc(String(p.old ?? "?"))}, now ${esc(String(p.new ?? "no status"))} — recheck</span>`];
+  if (t === "skill.loaded") return ["tool", `Loaded skill <b>${esc(p.id || "")}</b>${p.title ? ` <span class="muted">· ${esc(p.title)}</span>` : ""}`];
   if (t === "http.exchange") return ["tool", `<b>${esc(p.method || "HTTP")}</b> <span class="mono">${esc(short(p.url || "", 160))}</span> → <b>${esc(p.status ?? "no answer")}</b>${p.ms != null ? ` <span class="muted">${num(p.ms)} ms · kept as evidence</span>` : ""}`];
   if (t === "chain.record") return ["chain", "Attack path recorded"];
   if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
@@ -1722,6 +1723,7 @@ async function renderPlan(b) {
       <div class="tgt-head"><span class="tgt-name">${esc(t.name)}</span>
         <span class="tgt-meta">${t.pending.length ? `${t.covered.length}/${PLAN_APP.length} covered` : "fully covered"}${t.tech ? ` · ${esc(t.tech)}` : ""}${t.hosts && t.hosts.length ? ` · ${plural(t.hosts.length, "host")}` : ""}</span></div>
       ${classChips(PLAN_APP, t.cells)}
+      ${t.skills && t.skills.length ? `<div class="tgt-skills">skills: ${t.skills.map((s) => `<span class="skill-chip">${esc(s)}</span>`).join(" ")}</div>` : ""}
       ${t.note ? `<div class="tgt-note">${esc(t.note)}</div>` : ""}</div>`;
   b.innerHTML = `
     <section class="card"><div class="card-body">
@@ -1739,7 +1741,26 @@ async function renderPlan(b) {
           ${open.length ? `<div class="tgt-group"><p class="sec-h">Open</p>${open.map(targetCard).join("")}</div>` : ""}
           ${done.length ? `<div class="tgt-group"><p class="sec-h">Covered</p>${done.map(targetCard).join("")}</div>` : ""}`
           : `<p class="muted" style="padding:16px">No targets registered yet. In recon the agent groups the live in-scope apps into targets, one per app or cluster.</p>`}
-      </div></section>`;
+      </div></section>
+    <section class="card"><div class="card-head"><h2 class="card-title">Skills</h2>
+      <span class="n" id="skill-n"></span></div>
+      <div class="card-body"><p class="help">Prescriptive attack playbooks the agent loads for a matching stack — so a cheaper model follows a procedure instead of improvising. It's told to work a target's skill before marking its classes clean, through to real impact.</p>
+        <div id="skill-lib" class="skill-lib"></div></div></section>`;
+  renderSkillLib();
+}
+
+async function renderSkillLib() {
+  const host = document.getElementById("skill-lib");
+  if (!host) return;
+  try {
+    const { skills } = await api(`/api/skills`);
+    const n = document.getElementById("skill-n"); if (n) n.textContent = `${skills.length} available`;
+    host.innerHTML = skills.map((s) => `
+      <details class="skill">
+        <summary><span class="skill-chip">${esc(s.id)}</span> <b>${esc(s.title)}</b><span class="muted"> — ${esc(s.summary)}</span></summary>
+        <div class="skill-body"><div class="skill-trig">triggers on: ${s.match.map((m) => `<span class="mono">${esc(m)}</span>`).join(", ")}</div><pre class="code">${esc(s.body)}</pre></div>
+      </details>`).join("");
+  } catch { host.innerHTML = `<p class="muted">Couldn't load skills.</p>`; }
 }
 
 async function renderPaths(b) {

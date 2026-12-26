@@ -18,6 +18,7 @@ import * as log from "./log.ts";
 import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 import * as plan from "./plan.ts";
+import { skillsForText } from "./skills.ts";
 
 interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; dispose?: () => void; }
 const running = new Map<string, Running>();
@@ -140,6 +141,12 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `  • operator_asset_record (batched) for endpoints/hosts/urls you discover.`,
     `  • operator_screenshot_attach for browser evidence (drive chromium yourself; save a PNG, attach its path).`,
     `  • operator_scope_get to read the current scope (it can change mid-run).`,
+    `  • operator_skill to load a prescriptive attack playbook for a stack/technique. SKILLS matter: do NOT improvise`,
+    `    deep technique from scratch — when a target matches a skill (operator_target_add and the plan board name it, or`,
+    `    run operator_skill with no argument to see them all), load it and follow it step by step, through its ESCALATE &`,
+    `    RECORD step. The checklist is WHAT to cover; a skill is HOW to attack it. A finding is step 1, not the end: when a`,
+    `    skill says to turn a leak into real access (use the key, enumerate the mutation, exploit the version), do it and`,
+    `    record the access with measured impact. Don't mark a matched target's classes clean until you've worked its skill.`,
     ``,
     `HOW THIS RUN IS STRUCTURED — operator keeps a coverage board so you never lose the thread on a large scope.`,
     `Work in three phases, and call operator_plan_get whenever you are deciding what to do next: it is your to-do`,
@@ -477,7 +484,15 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
             if (dec.kind === "correlation") correlationNudged = true;
             waiting = false; clearTimeout(wakeTimer);
             store.logEvent(id, "guard.coverage", { phase: dec.phase, kind: dec.kind, focus: dec.focus, targets: view.state.targets.length, gap: (view.state.scopeGap ?? []).length });
-            act.resume(rootSession, coverageNudge(dec));
+            // Proactive skill match: the cheap model won't reliably think to ask, so when the target it's
+            // being sent to matches a skill, name it in the nudge.
+            let suffix = "";
+            if (dec.kind === "testing" && dec.focus) {
+              const ft = view.targets.find((t) => t.id === dec.focus);
+              const sk = ft ? skillsForText(`${ft.tech ?? ""} ${ft.note ?? ""}`) : [];
+              if (sk.length) suffix = ` It matches ${sk.length === 1 ? "a skill" : "skills"}: ${sk.map((s) => s.id).join(", ")} — load ${sk.length === 1 ? "it" : "each"} with operator_skill and follow it to its ESCALATE & RECORD step before marking classes clean.`;
+            }
+            act.resume(rootSession, coverageNudge(dec) + suffix);
             return;
           }
           store.logEvent(id, "guard.coverage.stalled", { phase: dec.phase });
