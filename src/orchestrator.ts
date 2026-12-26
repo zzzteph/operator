@@ -149,7 +149,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     route_discovery, wayback, js_secrets…) must say what you enumerated and how many — e.g. "ffuf: 4714 paths,`,
     `     3 found" — not a bare "nothing found". Then group the live in-scope apps into targets with`,
     `     operator_target_add — one per application or per cluster of identical apps, NOT one per raw host (a whole`,
-    `     range of the same product is one target).`,
+    `     range of the same product is one target). Do this across EVERY domain in scope, not just the first few you`,
+    `     look at: the run will not finish while an in-scope domain has no target, so enumerate each and register its`,
+    `     live apps (or add one target noting a domain has no reachable in-scope app).`,
     `  2. TESTING. Work the targets one at a time. On each, cover every class and record it with`,
     `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested, no issue — cite the`,
     `     operator_http_request exchange id or the exact command that shows you tested it), found (and record the`,
@@ -468,13 +470,13 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       if (view) {
         const dec = plan.coverageGate(view.state, { correlationNudged, hints: plan.correlationHints(view.targets) });
         if (dec.blocked) {
-          const sig = `${dec.phase}|${view.state.reconPending.length}|` +
-            view.state.targets.map((t) => t.pending.length).join(",");
+          const sig = `${dec.kind}|${view.state.reconPending.length}|` +
+            view.state.targets.map((t) => t.pending.length).join(",") + `|${(view.state.scopeGap ?? []).length}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
-            if (dec.phase === "correlation") correlationNudged = true;
+            if (dec.kind === "correlation") correlationNudged = true;
             waiting = false; clearTimeout(wakeTimer);
-            store.logEvent(id, "guard.coverage", { phase: dec.phase, focus: dec.focus, targets: view.state.targets.length });
+            store.logEvent(id, "guard.coverage", { phase: dec.phase, kind: dec.kind, focus: dec.focus, targets: view.state.targets.length, gap: (view.state.scopeGap ?? []).length });
             act.resume(rootSession, coverageNudge(dec));
             return;
           }

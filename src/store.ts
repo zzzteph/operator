@@ -9,7 +9,7 @@ import * as log from "./log.ts";
 import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
-import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, type PlanState } from "./plan.ts";
+import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, type PlanState } from "./plan.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -799,14 +799,19 @@ export function planView(sessionId: string) {
       covered, pending: pendingOf(APP_KEYS, covered),
     };
   });
+  let scope: { kind?: string; value: string }[] = [];
+  try { scope = JSON.parse(getSession(sessionId)?.scope_json || "[]"); } catch { /* keep [] */ }
+  const scopeDomains = scopeDomainsOf(scope);
+  const scopeGap = scopeGapOf(scopeDomains, targets);
   const state: PlanState = {
     reconPending: pendingOf(RECON_KEYS, reconCovered),
     targets: targets.map((t) => ({ id: t.id, name: t.name, covered: t.covered, pending: t.pending })),
+    scopeGap,
   };
   return {
     phase: derivePhase(state),
     recon: { covered: reconCovered, pending: state.reconPending, cells: reconCells.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })) },
-    targets, state,
+    targets, scope: { domains: scopeDomains, gap: scopeGap }, state,
   };
 }
 

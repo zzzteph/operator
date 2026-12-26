@@ -257,9 +257,16 @@ function renderBoard(): string {
     if (done.length > 40) doneLines.push(`  …and ${done.length - 40} more fully-covered targets`);
     tgts = [...openLines, ...doneLines].join("\n") || "  (none)";
   }
+  const domains = v.scope?.domains ?? [];
+  const gap = v.scope?.gap ?? [];
+  const scopeLine = domains.length > 1
+    ? `SCOPE BREADTH: ${domains.length - gap.length}/${domains.length} in-scope domains have a target` +
+      (gap.length ? ` — untouched: ${gap.slice(0, 10).join(", ")}${gap.length > 10 ? `, +${gap.length - 10} more` : ""}` : " — all reached")
+    : "";
   return [
     `PHASE: ${phase}  (open targets: ${open.length}, covered: ${done.length})`,
     PHASE_BLURB[phase],
+    ...(scopeLine ? [scopeLine] : []),
     ``,
     `RECON CHECKLIST (target "${RECON_TARGET}") — [x] done, [ ] pending:`,
     rc,

@@ -3,7 +3,8 @@
 //   OPERATOR_DB=<scratch>/x.db bun run test/plan.ts
 import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
-  discoveryEvidenceOk, isDiscoveryClass, correlationHints, type PlanState,
+  discoveryEvidenceOk, isDiscoveryClass, correlationHints,
+  baseDomain, scopeDomainsOf, scopeGapOf, type PlanState,
 } from "../src/plan";
 import * as store from "../src/store";
 
@@ -71,6 +72,29 @@ ok("hints: finding on a clustered target → replay", hFound.some((h) => /confir
 ok("hints: nothing shared → no stack/idp hints", correlationHints([{ name: "lone", tech: "Rails" }]).every((h) => !/replays|SAML/.test(h)));
 const gHints = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "x", covered: APP_KEYS, pending: [] }] }, { hints: ["LEAD-ONE marker"] });
 ok("gate(correlation): includes provided hints", gHints.message!.includes("LEAD-ONE marker"));
+
+// ---- scope breadth (blind-spot veto) ----
+ok("baseDomain: wildcard → eTLD+1", baseDomain("*.acme.test") === "acme.test");
+ok("baseDomain: deep host → eTLD+1", baseDomain("my.app.beta.test") === "beta.test");
+ok("baseDomain: url + port stripped", baseDomain("https://api.gamma.test:443/x") === "gamma.test");
+ok("baseDomain: ip kept literal", baseDomain("10.0.0.1") === "10.0.0.1");
+ok("scopeDomainsOf: dedupes to registrable domains", JSON.stringify(scopeDomainsOf([
+  { kind: "wildcard", value: "*.acme.test" }, { kind: "host", value: "www.acme.test" }, { kind: "wildcard", value: "*.delta.test" },
+]).sort()) === JSON.stringify(["acme.test", "delta.test"]));
+ok("scopeGapOf: domains with no target are the gap", JSON.stringify(scopeGapOf(["acme.test", "delta.test", "epsilon.test"], [
+  { hosts: ["app.acme.test"] }, { hosts: ["x.epsilon.test", "y.epsilon.test"] },
+]).sort()) === JSON.stringify(["delta.test"]));
+ok("scopeGapOf: all touched → empty", scopeGapOf(["acme.test"], [{ hosts: ["a.acme.test"] }]).length === 0);
+// gate: all registered targets covered, but a scope domain is untouched → scope veto (not correlation)
+const gGap = coverageGate({ reconPending: [], scopeGap: ["delta.test", "epsilon.test"],
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] });
+ok("gate(scope): blocked with kind scope", gGap.blocked && gGap.kind === "scope");
+ok("gate(scope): names untouched domains", gGap.message!.includes("delta.test") && gGap.message!.includes("epsilon.test"));
+ok("gate(scope): fires before correlation", gGap.message!.includes("no target") && !/correlation pass/i.test(gGap.message!));
+// no gap → falls through to correlation
+const gNoGap = coverageGate({ reconPending: [], scopeGap: [],
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] });
+ok("gate(no gap): proceeds to correlation", gNoGap.kind === "correlation");
 
 // ---- store round-trip ----
 store.open();

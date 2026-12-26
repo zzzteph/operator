@@ -54,7 +54,7 @@ ok("B: nudge names the target and remaining classes", HB.resumes.length === 1 &&
 const c = store.createSession({ title: "c", goalText: "g", scopeJson: SCOPE, configJson: "{}" });
 store.setStatus(c, "running");
 coverRecon(c);
-const tC = store.addTarget(c, { name: "api" });
+const tC = store.addTarget(c, { name: "api", hosts: ["api.example.com"] });
 coverTarget(c, tC);
 const HC = harness(c);
 HC.done();
@@ -90,6 +90,23 @@ for (let i = 0; i < COVERAGE_STALL_MAX + 2 && i < APP_KEYS.length - 1; i++) {
   HF.done();
 }
 ok("F: making progress is never capped out", HF.ends() === 0);
+
+// --- G: scope breadth — a covered target in one domain, but a second in-scope domain is untouched ---
+const g = store.createSession({ title: "g", goalText: "g",
+  scopeJson: JSON.stringify([{ kind: "wildcard", value: "*.example.com" }, { kind: "wildcard", value: "*.other.com" }]), configJson: "{}" });
+store.setStatus(g, "running");
+coverRecon(g);
+const tG = store.addTarget(g, { name: "api", hosts: ["api.example.com"] });
+coverTarget(g, tG);
+const HG = harness(g);
+HG.done();
+ok("G: DONE with an untouched in-scope domain does NOT finish", HG.ends() === 0 && HG.resumes.length === 1);
+ok("G: nudge names the untouched domain", /other\.com/.test(HG.resumes[0]) && /no target/.test(HG.resumes[0]));
+// registering a target for the second domain clears the gap → next DONE moves on to correlation
+const tG2 = store.addTarget(g, { name: "other site", hosts: ["www.other.com"] });
+coverTarget(g, tG2);
+HG.done();
+ok("G: covering the second domain advances to the correlation pass", /correlat/i.test(HG.resumes[HG.resumes.length - 1]));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

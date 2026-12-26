@@ -58,6 +58,7 @@ export interface TargetCoverage {
 export interface PlanState {
   reconPending: string[];     // recon class keys still uncovered
   targets: TargetCoverage[];  // real targets (recon excluded)
+  scopeGap?: string[];        // in-scope domains with no registered target (breadth blind spots)
 }
 
 /** Classes in `keys` that have no recorded cell in `covered`. */
@@ -71,6 +72,39 @@ export function derivePhase(st: PlanState): Phase {
   if (st.reconPending.length > 0 || st.targets.length === 0) return "recon";
   if (st.targets.some((t) => t.pending.length > 0)) return "testing";
   return "correlation";
+}
+
+// ---- scope breadth (artex's frontier blind-spot veto, keyed on the scope's own domains) ----
+// The per-target checklist proves the registered targets are tested — but not that the targets
+// cover the whole scope. A big multi-domain scope where the agent registers targets for only a
+// few domains would otherwise finish "complete". So we also veto the finish while an in-scope
+// registrable domain has no target. Cheap: derived from the scope + the targets' hosts, no asset
+// graph, no re-parsing. eTLD+1 by last two labels — right for flat ccTLDs (e.g. *.example.nl).
+export function baseDomain(host: string): string {
+  let h = (host || "").toLowerCase().trim().replace(/^\*\./, "").replace(/^[a-z]+:\/\//, "");
+  h = h.split("/")[0]!.split("?")[0]!.split("#")[0]!.replace(/\.$/, "");
+  h = h.replace(/:\d+$/, "");
+  if (/^[0-9.]+$/.test(h) || h.includes(":")) return h; // ipv4 / ipv6 — keep literal
+  const labels = h.split(".").filter(Boolean);
+  return labels.length <= 2 ? h : labels.slice(-2).join(".");
+}
+/** The distinct in-scope registrable domains (wildcards and hosts reduced to eTLD+1; IPs/CIDRs kept). */
+export function scopeDomainsOf(scope: { kind?: string; value: string }[]): string[] {
+  const out = new Set<string>();
+  for (const s of scope || []) {
+    const v = (s?.value || "").trim();
+    if (!v) continue;
+    if (s.kind === "cidr" || /^[0-9.]+(\/\d+)?$/.test(v)) { out.add(v); continue; }
+    const d = baseDomain(v);
+    if (d) out.add(d);
+  }
+  return [...out];
+}
+/** In-scope domains with no registered target touching them — the breadth blind spots. */
+export function scopeGapOf(scopeDomains: string[], targets: { hosts?: string[] }[]): string[] {
+  const touched = new Set<string>();
+  for (const t of targets || []) for (const h of t.hosts || []) touched.add(baseDomain(h));
+  return scopeDomains.filter((d) => !touched.has(d));
 }
 
 // ---- discovery-artifact rule (borrowed from artex, simplified) ----
@@ -127,7 +161,8 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export interface GateDecision { phase: Phase; blocked: boolean; focus?: string; message?: string; }
+export type GateKind = "recon" | "testing" | "scope" | "correlation";
+export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
  * Decide, when the agent tries to finish, whether coverage lets it — and if not, what the
@@ -144,16 +179,29 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
     if (st.targets.length === 0) {
       bits.push(`group the live in-scope apps you found into targets with operator_target_add — one per application or per cluster of like apps, not one per raw host`);
     }
-    return { phase, blocked: true, message: `Recon is not complete. ${bits.join("; and ")}.` };
+    return { phase, blocked: true, kind: "recon", message: `Recon is not complete. ${bits.join("; and ")}.` };
   }
   if (phase === "testing") {
     const stillPending = st.targets.filter((t) => t.pending.length > 0);
     const next = stillPending[0]!;
     return {
-      phase, blocked: true, focus: next.id,
+      phase, blocked: true, kind: "testing", focus: next.id,
       message: `Not done — ${stillPending.length} of ${st.targets.length} target(s) still have uncovered checks. ` +
         `Next: "${next.name}" — cover ${next.pending.join(", ")}. Test each, then operator_coverage_record it ` +
         `(clean with evidence, found linked to a finding, or na with a reason). operator_plan_get shows the full board.`,
+    };
+  }
+  // scope breadth: registered targets are all covered, but whole in-scope domains have no target.
+  // Veto the finish and point at the untouched domains — the model under-registered the surface.
+  const gap = st.scopeGap ?? [];
+  if (gap.length) {
+    const show = gap.slice(0, 8).join(", ") + (gap.length > 8 ? `, and ${gap.length - 8} more` : "");
+    return {
+      phase, blocked: true, kind: "scope",
+      message: `Scope not fully reached — ${gap.length} in-scope ${gap.length === 1 ? "domain has" : "domains have"} no ` +
+        `target yet: ${show}. Enumerate each (subdomains + live-host probe) and register every live in-scope app as a ` +
+        `target with operator_target_add. If a domain genuinely has no reachable in-scope app, still add one target for ` +
+        `it and note what you enumerated. Don't finish while whole in-scope domains are untested.`,
     };
   }
   // correlation: every target covered. Push once toward chaining, then allow the finish through.
@@ -162,7 +210,7 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
       ? `\nDeterministic cross-target leads to chase first:\n${opts.hints.map((h) => `  - ${h}`).join("\n")}`
       : "";
     return {
-      phase, blocked: true,
+      phase, blocked: true, kind: "correlation",
       message: `Every target is covered. Before finishing, do the correlation pass: operator_plan_get shows what you ` +
         `learned per target — look across them for shared stacks, one SSO/IdP, reused credentials, dev↔prod pairs, and ` +
         `chain anything that combines into more impact with operator_chain_record.${leads}\nReply DONE again once nothing is left to chain.`,

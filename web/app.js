@@ -1329,7 +1329,8 @@ function describe(e) {
   if (t === "guard.drift") return ["warn", `<b>${num(p.calls)} tool calls with nothing recorded</b> — told the agent to take stock and pick the next lead`];
   if (t === "guard.recon") return ["warn", `<b>${num(p.newAssets)} endpoints catalogued, nothing confirmed</b> — told the agent to stop enumerating and exploit a concrete app`];
   if (t === "guard.unfinished") return ["warn", `<b>Said DONE with ${num(p.proposed)} ${p.proposed === 1 ? "lead" : "leads"} still untested</b> — sent it back to test or abandon each before finishing`];
-  if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next target${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
+  if (t === "guard.coverage" && p.kind === "scope") return ["warn", `<b>Said DONE but ${num(p.gap || 0)} in-scope ${p.gap === 1 ? "domain has" : "domains have"} no target</b> — sent it back to cover the rest of the scope`];
+  if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
   if (t === "guard.question") return ["warn", `<b>Asked a question</b>${p.title ? ` “${esc(short(p.title, 200))}”` : ""} — nobody answers during a run; told to decide and carry on`];
@@ -1711,6 +1712,11 @@ async function renderPlan(b) {
   const done = v.targets.filter((t) => !t.pending.length);
   const phaseStrip = `<div class="phase-strip">${PLAN_PHASES.map(([k, label], i) =>
     `<span class="phase ${v.phase === k ? "on" : ""}">${i + 1}. ${label}</span>`).join('<span class="phase-sep">→</span>')}</div>`;
+  const dom = v.scope?.domains || [], gap = v.scope?.gap || [];
+  const breadth = dom.length > 1 ? `<div class="scope-breadth ${gap.length ? "warn" : "ok"}">
+      <span class="sb-count">${dom.length - gap.length}/${dom.length}</span> in-scope domains have a target${gap.length
+        ? ` · <span class="muted">untouched: ${gap.slice(0, 12).map((d) => `<span class="mono">${esc(d)}</span>`).join(", ")}${gap.length > 12 ? `, +${gap.length - 12} more` : ""}</span>`
+        : " · all reached"}</div>` : "";
   const targetCard = (t) => `
     <div class="tgt">
       <div class="tgt-head"><span class="tgt-name">${esc(t.name)}</span>
@@ -1720,7 +1726,8 @@ async function renderPlan(b) {
   b.innerHTML = `
     <section class="card"><div class="card-body">
       ${phaseStrip}
-      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes; a class that doesn't apply is marked <b>n/a</b> with a reason.</p>
+      ${breadth}
+      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes or an in-scope domain has no target; a class that doesn't apply is marked <b>n/a</b> with a reason.</p>
     </div></section>
     <section class="card"><div class="card-head"><h2 class="card-title">Recon checklist</h2>
       <span class="n">${v.recon.covered.length}/${PLAN_RECON.length}</span></div>
