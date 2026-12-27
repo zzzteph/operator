@@ -320,8 +320,11 @@ server.registerTool("skill", {
   },
 }, async ({ query }) => {
   if (!query?.trim()) {
-    const list = store.listSkills().filter((s) => s.enabled).map((s) => `  • ${s.id} — ${s.title}: ${s.summary}\n    triggers: ${s.match.slice(0, 8).join(", ")}`).join("\n");
-    return ok(`Available skills — load one with operator_skill("<id>"):\n${list || "  (none configured)"}`);
+    // Compact menu: id + one-line summary only (no titles/triggers), so listing the whole
+    // library stays cheap. The plan board and target_add already name the matching skill, so the
+    // model rarely needs this — it's a fallback index, not something to pass around.
+    const list = store.listSkills().filter((s) => s.enabled).map((s) => `  • ${s.id} — ${s.summary}`).join("\n");
+    return ok(`Skills (load one with operator_skill("<id>")):\n${list || "  (none configured)"}`);
   }
   const s = store.resolveSkillFor(query);
   if (!s) {
