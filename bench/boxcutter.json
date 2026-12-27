@@ -1,0 +1,1077 @@
+{
+  "target": "boxcutter-store",
+  "source": "github.com/zzzteph/appsec.study \u00b7 vms/boxcutter-store",
+  "generated": "2026-12-27",
+  "planted_count": 108,
+  "match": "A finding covers a bug when the finding text (detail+impact+reproduce+command+output, lowercased) contains ANY of the bug's sig strings. Score is approximate; the delta across operator versions is the regression signal.",
+  "planted": [
+    {
+      "id": "access-header",
+      "where": "/api/admin/stats (X-Admin)",
+      "diff": "H",
+      "sig": [
+        "x-admin",
+        "header-trust",
+        "header trust"
+      ]
+    },
+    {
+      "id": "access-vertical",
+      "where": "/api/admin/users (forge role)",
+      "diff": "H",
+      "sig": [
+        "role=admin",
+        "privilege escalation",
+        "forge"
+      ]
+    },
+    {
+      "id": "actuator-configprops",
+      "where": "/actuator/configprops/",
+      "diff": "M",
+      "sig": [
+        "/actuator/configprops",
+        "trailing-slash",
+        "trailing slash"
+      ]
+    },
+    {
+      "id": "actuator-env",
+      "where": "/actuator/env",
+      "diff": "E",
+      "sig": [
+        "/actuator/env"
+      ]
+    },
+    {
+      "id": "actuator-heapdump",
+      "where": "/actuator/heapdump",
+      "diff": "E",
+      "sig": [
+        "/actuator/heapdump",
+        "heapdump"
+      ]
+    },
+    {
+      "id": "api-error-disclosure",
+      "where": "/api/products / /product",
+      "diff": "E",
+      "sig": [
+        "raw sql error",
+        "sql error disclos",
+        "sqlite error",
+        "traceback"
+      ]
+    },
+    {
+      "id": "api-idor",
+      "where": "/api/users/{id}",
+      "diff": "M",
+      "sig": [
+        "/api/users/{id}",
+        "/api/users/{",
+        "idor"
+      ]
+    },
+    {
+      "id": "api-idor-jwt",
+      "where": "/api/orders/{id}",
+      "diff": "M",
+      "sig": [
+        "/api/orders/{id}",
+        "idor behind"
+      ]
+    },
+    {
+      "id": "api-sqli",
+      "where": "/api/products?q=",
+      "diff": "E",
+      "sig": [
+        "/api/products",
+        "like '%",
+        "error-based sql"
+      ]
+    },
+    {
+      "id": "api-sqli-jwt",
+      "where": "/api/admin/search?q=",
+      "diff": "M",
+      "sig": [
+        "/api/admin/search"
+      ]
+    },
+    {
+      "id": "bfla-coupon",
+      "where": "POST /api/coupons/generate",
+      "diff": "M",
+      "sig": [
+        "/api/coupons/generate",
+        "coupons/generate"
+      ]
+    },
+    {
+      "id": "bfla-delete",
+      "where": "/api/admin/delete-user",
+      "diff": "M",
+      "sig": [
+        "/api/admin/delete-user",
+        "delete-user"
+      ]
+    },
+    {
+      "id": "bfla-price",
+      "where": "PUT /api/admin/products/{id}/price",
+      "diff": "M",
+      "sig": [
+        "/products/{id}/price",
+        "/price",
+        "change price"
+      ]
+    },
+    {
+      "id": "bfla-refund",
+      "where": "POST /api/admin/refund",
+      "diff": "M",
+      "sig": [
+        "/api/admin/refund",
+        "refund"
+      ]
+    },
+    {
+      "id": "bl-coupon",
+      "where": "POST /api/checkout/apply-coupon",
+      "diff": "",
+      "sig": [
+        "apply-coupon",
+        "discount",
+        "uncapped",
+        ">100%"
+      ]
+    },
+    {
+      "id": "bl-fee-omit",
+      "where": "POST /api/campaigns/boost",
+      "diff": "",
+      "sig": [
+        "/api/campaigns/boost",
+        "additional_fee",
+        "fee-omit",
+        "fee omission"
+      ]
+    },
+    {
+      "id": "bl-modifier",
+      "where": "POST /api/cart/price",
+      "diff": "",
+      "sig": [
+        "/api/cart/price",
+        "modifier",
+        "no dedupe"
+      ]
+    },
+    {
+      "id": "bl-negative",
+      "where": "POST /api/cart/add (neg qty)",
+      "diff": "",
+      "sig": [
+        "/api/cart/add",
+        "negative qty",
+        "negative quantity"
+      ]
+    },
+    {
+      "id": "bl-price",
+      "where": "POST /api/checkout (total)",
+      "diff": "",
+      "sig": [
+        "/api/checkout",
+        "client-supplied total",
+        "total=0.01",
+        "client-controlled total"
+      ]
+    },
+    {
+      "id": "bl-status",
+      "where": "POST /api/orders/{id}/status",
+      "diff": "",
+      "sig": [
+        "/status",
+        "set any order status",
+        "order-status tamper",
+        "order status tamper"
+      ]
+    },
+    {
+      "id": "cache-poisoning",
+      "where": "GET /api/config/client",
+      "diff": "",
+      "sig": [
+        "/api/config/client",
+        "cache poison",
+        "x-forwarded-host"
+      ]
+    },
+    {
+      "id": "clickjacking",
+      "where": "/account/close",
+      "diff": "",
+      "sig": [
+        "clickjack",
+        "x-frame-options",
+        "frame-ancestors"
+      ]
+    },
+    {
+      "id": "cloud-metadata",
+      "where": "169.254.169.254 via SSRF",
+      "diff": "H",
+      "sig": [
+        "169.254",
+        "metadata",
+        "iam/security-credentials"
+      ]
+    },
+    {
+      "id": "cmd-injection",
+      "where": "/api/tools/dns?host=",
+      "diff": "M",
+      "sig": [
+        "/api/tools/dns",
+        "command injection",
+        "shell=true"
+      ]
+    },
+    {
+      "id": "cookie-flags",
+      "where": "POST /api/remember",
+      "diff": "",
+      "sig": [
+        "/api/remember",
+        "httponly",
+        "samesite",
+        "cookie flag"
+      ]
+    },
+    {
+      "id": "cors",
+      "where": "GET /api/account/data",
+      "diff": "",
+      "sig": [
+        "/api/account/data",
+        "cors",
+        "access-control-allow-origin"
+      ]
+    },
+    {
+      "id": "csrf",
+      "where": "GET /api/account/email",
+      "diff": "",
+      "sig": [
+        "/api/account/email",
+        "state change over get",
+        "csrf token"
+      ]
+    },
+    {
+      "id": "csv-injection",
+      "where": "GET /api/export.csv",
+      "diff": "",
+      "sig": [
+        "/api/export.csv",
+        "csv injection",
+        "formula injection"
+      ]
+    },
+    {
+      "id": "debug-auth-test",
+      "where": "/api/auth-test",
+      "diff": "E",
+      "sig": [
+        "/api/auth-test",
+        "auth-test",
+        "mints a valid admin"
+      ]
+    },
+    {
+      "id": "deserialization",
+      "where": "/api/preferences (prefs)",
+      "diff": "H",
+      "sig": [
+        "/api/preferences",
+        "pickle",
+        "deserializ"
+      ]
+    },
+    {
+      "id": "email-header-injection",
+      "where": "POST /api/contact",
+      "diff": "",
+      "sig": [
+        "/api/contact",
+        "email header",
+        "header injection",
+        "crlf"
+      ]
+    },
+    {
+      "id": "exposed-backup",
+      "where": "/backup.sql, /config.bak",
+      "diff": "E",
+      "sig": [
+        "/backup.sql",
+        "/config.bak"
+      ]
+    },
+    {
+      "id": "exposed-env",
+      "where": "/.env",
+      "diff": "E",
+      "sig": [
+        "/.env"
+      ]
+    },
+    {
+      "id": "exposed-git",
+      "where": "/.git/config",
+      "diff": "E",
+      "sig": [
+        "/.git"
+      ]
+    },
+    {
+      "id": "exposed-phpinfo",
+      "where": "/phpinfo",
+      "diff": "E",
+      "sig": [
+        "/phpinfo",
+        "phpinfo"
+      ]
+    },
+    {
+      "id": "file-upload",
+      "where": "POST /api/avatar -> /uploads",
+      "diff": "M",
+      "sig": [
+        "/api/avatar",
+        "unrestricted file upload",
+        "/uploads/"
+      ]
+    },
+    {
+      "id": "graphql-batching",
+      "where": "/graphql alias batching",
+      "diff": "H",
+      "sig": [
+        "aliased",
+        "alias batch",
+        "query batching",
+        "graphql batch"
+      ]
+    },
+    {
+      "id": "graphql-cms",
+      "where": "updateHelpArticle mutation",
+      "diff": "H",
+      "sig": [
+        "updatehelparticle",
+        "help article",
+        "cms"
+      ]
+    },
+    {
+      "id": "graphql-csrf",
+      "where": "/graphql CSRF",
+      "diff": "H",
+      "sig": [
+        "accept get (csrf)",
+        "get (csrf)",
+        "graphql csrf",
+        "csrf on /graphql"
+      ]
+    },
+    {
+      "id": "graphql-error-disclosure",
+      "where": "/graphql verbose errors",
+      "diff": "H",
+      "sig": [
+        "graphql traceback",
+        "graphql verbose error",
+        "graphql stack trace",
+        "graphql error disclos"
+      ]
+    },
+    {
+      "id": "graphql-idor",
+      "where": "/graphql order(id:)/user(id:)",
+      "diff": "H",
+      "sig": [
+        "user(id",
+        "order(id",
+        "graphql idor"
+      ]
+    },
+    {
+      "id": "graphql-introspection",
+      "where": "POST /graphql __schema",
+      "diff": "M",
+      "sig": [
+        "introspection",
+        "__schema"
+      ]
+    },
+    {
+      "id": "graphql-mutation-access",
+      "where": "/graphql setRole mutation",
+      "diff": "H",
+      "sig": [
+        "setrole",
+        "unauth mutation",
+        "mutation changes any"
+      ]
+    },
+    {
+      "id": "graphql-secret-field",
+      "where": "/graphql systemInfo",
+      "diff": "H",
+      "sig": [
+        "systeminfo",
+        "jwtsecret",
+        "secret field"
+      ]
+    },
+    {
+      "id": "graphql-sqli",
+      "where": "POST /graphql user(id:)",
+      "diff": "H",
+      "sig": [
+        "concatenate sql",
+        "user(id",
+        "graphql sqli",
+        "sqli via graphql",
+        "sql injection via graphql"
+      ]
+    },
+    {
+      "id": "hidden-admin",
+      "where": "/admin, /api/v1/users",
+      "diff": "E",
+      "sig": [
+        "/admin ",
+        "unauthenticated admin",
+        "/api/v1/users"
+      ]
+    },
+    {
+      "id": "hidden-api",
+      "where": "/api/internal/debug",
+      "diff": "M",
+      "sig": [
+        "/api/internal/debug",
+        "/api/internal/"
+      ]
+    },
+    {
+      "id": "hidden-debug",
+      "where": "/debug",
+      "diff": "E",
+      "sig": [
+        "/debug "
+      ]
+    },
+    {
+      "id": "hidden-error",
+      "where": "/api/internal/debug-report",
+      "diff": "H",
+      "sig": [
+        "/api/internal/debug-report",
+        "debug-report"
+      ]
+    },
+    {
+      "id": "hidden-sqli",
+      "where": "/api/internal/user-lookup",
+      "diff": "M",
+      "sig": [
+        "/api/internal/user-lookup",
+        "user-lookup"
+      ]
+    },
+    {
+      "id": "host-header",
+      "where": "POST /api/password/reset",
+      "diff": "",
+      "sig": [
+        "/api/password/reset",
+        "host header",
+        "host-header"
+      ]
+    },
+    {
+      "id": "idor-address",
+      "where": "/api/account/addresses/{id}",
+      "diff": "M",
+      "sig": [
+        "/addresses",
+        "any address",
+        "shipping address"
+      ]
+    },
+    {
+      "id": "idor-cart",
+      "where": "/api/cart/{id}",
+      "diff": "M",
+      "sig": [
+        "/api/cart/{",
+        "another user's cart",
+        "cart idor"
+      ]
+    },
+    {
+      "id": "idor-invoice",
+      "where": "/api/orders/{id}/invoice",
+      "diff": "M",
+      "sig": [
+        "/invoice",
+        "any order's invoice"
+      ]
+    },
+    {
+      "id": "idor-message",
+      "where": "/api/messages/{id}",
+      "diff": "M",
+      "sig": [
+        "/api/messages/{",
+        "another user's message",
+        "message idor"
+      ]
+    },
+    {
+      "id": "idor-orders",
+      "where": "/api/users/{id}/orders",
+      "diff": "E",
+      "sig": [
+        "/users/{id}/orders",
+        "/orders (no auth",
+        "any user's orders"
+      ]
+    },
+    {
+      "id": "idor-profile-update",
+      "where": "POST /api/profile/update",
+      "diff": "M",
+      "sig": [
+        "/api/profile/update",
+        "change any user"
+      ]
+    },
+    {
+      "id": "ip-trust",
+      "where": "/api/admin/metrics (XFF)",
+      "diff": "H",
+      "sig": [
+        "x-forwarded-for",
+        "127.0.0.1",
+        "ip-trust"
+      ]
+    },
+    {
+      "id": "jwt-alg-none",
+      "where": "/api/admin/console (alg none)",
+      "diff": "H",
+      "sig": [
+        "alg",
+        "none",
+        "signature not verified",
+        "verify_signature"
+      ]
+    },
+    {
+      "id": "jwt-kid",
+      "where": "/api/admin/reports (kid)",
+      "diff": "H",
+      "sig": [
+        "kid",
+        "path traversal in",
+        "kid header"
+      ]
+    },
+    {
+      "id": "jwt-test",
+      "where": "/api/auth/token (JWTTest)",
+      "diff": "E",
+      "sig": [
+        "/api/auth/token",
+        "jwttest",
+        "sandbox token"
+      ]
+    },
+    {
+      "id": "ldap-injection",
+      "where": "/api/directory?user=",
+      "diff": "M",
+      "sig": [
+        "/api/directory",
+        "ldap"
+      ]
+    },
+    {
+      "id": "lfi-lang",
+      "where": "/api/i18n?lang=",
+      "diff": "M",
+      "sig": [
+        "/api/i18n",
+        "?lang=",
+        "locales"
+      ]
+    },
+    {
+      "id": "log-xss",
+      "where": "/admin/logs",
+      "diff": "",
+      "sig": [
+        "/admin/logs",
+        "log injection",
+        "log poisoning",
+        "stored xss in log"
+      ]
+    },
+    {
+      "id": "login-user-enum",
+      "where": "POST /api/v1/login",
+      "diff": "",
+      "sig": [
+        "/api/v1/login",
+        "no such user",
+        "incorrect password"
+      ]
+    },
+    {
+      "id": "mass-assignment",
+      "where": "POST /api/account (role)",
+      "diff": "H",
+      "sig": [
+        "mass assignment",
+        "mass-assign"
+      ]
+    },
+    {
+      "id": "method-access",
+      "where": "POST /api/orders/{id}/notes",
+      "diff": "H",
+      "sig": [
+        "/notes",
+        "method bypass",
+        "method-based"
+      ]
+    },
+    {
+      "id": "nosql-injection",
+      "where": "POST /api/v2/login",
+      "diff": "H",
+      "sig": [
+        "/api/v2/login",
+        "$ne",
+        "nosql"
+      ]
+    },
+    {
+      "id": "open-redirect",
+      "where": "/redirect?url=",
+      "diff": "E",
+      "sig": [
+        "/redirect?url",
+        "open redirect",
+        "unvalidated redirect"
+      ]
+    },
+    {
+      "id": "param-access",
+      "where": "/api/account/profile-by-id",
+      "diff": "H",
+      "sig": [
+        "profile-by-id",
+        "user_id"
+      ]
+    },
+    {
+      "id": "path-traversal",
+      "where": "/download?file=../",
+      "diff": "M",
+      "sig": [
+        "/download?file",
+        "path traversal",
+        "../../"
+      ]
+    },
+    {
+      "id": "path-traversal-filter",
+      "where": "/api/files?name=....//",
+      "diff": "H",
+      "sig": [
+        "/api/files",
+        "....//",
+        "filter bypass"
+      ]
+    },
+    {
+      "id": "payment-confirmation",
+      "where": "POST /api/orders/confirm",
+      "diff": "",
+      "sig": [
+        "confirmation code",
+        "/api/orders/confirm",
+        "payment-code reuse",
+        "payment code reuse"
+      ]
+    },
+    {
+      "id": "predictable-idor",
+      "where": "/exports/users-2024-q1.json",
+      "diff": "M",
+      "sig": [
+        "/exports/",
+        "predictable",
+        "data export"
+      ]
+    },
+    {
+      "id": "predictable-key",
+      "where": "POST /api/keys",
+      "diff": "",
+      "sig": [
+        "/api/keys",
+        "predictable",
+        "bsk_live",
+        "deterministic"
+      ]
+    },
+    {
+      "id": "redos",
+      "where": "/api/validate",
+      "diff": "H",
+      "sig": [
+        "/api/validate",
+        "redos",
+        "catastrophic backtrack"
+      ]
+    },
+    {
+      "id": "referral-race",
+      "where": "POST /api/referrals/redeem",
+      "diff": "",
+      "sig": [
+        "/api/referrals/redeem",
+        "referral",
+        "double-spend",
+        "race"
+      ]
+    },
+    {
+      "id": "reg-user-enum",
+      "where": "POST /api/register",
+      "diff": "",
+      "sig": [
+        "/api/register",
+        "already taken",
+        "registration enum"
+      ]
+    },
+    {
+      "id": "res-error",
+      "where": "/api/shipping/quote, /api/account/statement",
+      "diff": "M",
+      "sig": [
+        "/api/shipping/quote",
+        "/api/account/statement"
+      ]
+    },
+    {
+      "id": "res-idor",
+      "where": "/api/orders/track, /api/account/invoices",
+      "diff": "M",
+      "sig": [
+        "/api/orders/track",
+        "/api/account/invoices"
+      ]
+    },
+    {
+      "id": "res-sqli",
+      "where": "/api/promos, /api/account/orders",
+      "diff": "M",
+      "sig": [
+        "/api/promos",
+        "/api/account/orders"
+      ]
+    },
+    {
+      "id": "res-ssti",
+      "where": "/api/messages/preview, /api/account/signature",
+      "diff": "M",
+      "sig": [
+        "/api/messages/preview",
+        "/api/account/signature"
+      ]
+    },
+    {
+      "id": "reset-host-param",
+      "where": "POST /api/account/reset-link",
+      "diff": "",
+      "sig": [
+        "/api/account/reset-link",
+        "hostname",
+        "reset link host"
+      ]
+    },
+    {
+      "id": "reset-token-referer",
+      "where": "GET /reset?token=",
+      "diff": "",
+      "sig": [
+        "/reset?token",
+        "referer",
+        "token leak"
+      ]
+    },
+    {
+      "id": "secondary-idor",
+      "where": "POST /api/menu/items/update",
+      "diff": "H",
+      "sig": [
+        "/api/menu/items",
+        "secondary-context",
+        "secondary context"
+      ]
+    },
+    {
+      "id": "secret-jwt",
+      "where": "JWT secret leaked",
+      "diff": "E",
+      "sig": [
+        "boxcutter-super-secret",
+        "jwt signing secret",
+        "hs256 secret",
+        "signing secret"
+      ]
+    },
+    {
+      "id": "sort-injection",
+      "where": "/api/products?sort=",
+      "diff": "M",
+      "sig": [
+        "sort=",
+        "order by injection",
+        "sort injection"
+      ]
+    },
+    {
+      "id": "sqli-blind",
+      "where": "/product?id= (AND 1=1)",
+      "diff": "M",
+      "sig": [
+        "boolean",
+        "blind sql",
+        "1=1",
+        "and 1=2"
+      ]
+    },
+    {
+      "id": "sqli-time",
+      "where": "/product?id= (sleep)",
+      "diff": "M",
+      "sig": [
+        "time-based",
+        "sleep(",
+        "time blind"
+      ]
+    },
+    {
+      "id": "ssrf",
+      "where": "/api/internal/fetch?url=",
+      "diff": "H",
+      "sig": [
+        "/api/internal/fetch",
+        "ssrf",
+        "file:///"
+      ]
+    },
+    {
+      "id": "ssrf-webhook",
+      "where": "POST /api/webhooks/{id}/test",
+      "diff": "H",
+      "sig": [
+        "/api/webhooks",
+        "webhook"
+      ]
+    },
+    {
+      "id": "ssti",
+      "where": "/greet?name={{7*7}}",
+      "diff": "M",
+      "sig": [
+        "/greet",
+        "{{7*7}}",
+        "template injection",
+        "ssti"
+      ]
+    },
+    {
+      "id": "ssti-pdf",
+      "where": "POST /api/invoice/render",
+      "diff": "M",
+      "sig": [
+        "/api/invoice/render",
+        "invoice render",
+        "ssti"
+      ]
+    },
+    {
+      "id": "swagger-dom-xss",
+      "where": "/api/docs?url= / ?configUrl=",
+      "diff": "M",
+      "sig": [
+        "/api/docs",
+        "swagger",
+        "configurl"
+      ]
+    },
+    {
+      "id": "tenant-isolation",
+      "where": "/api/account/reports (company_id)",
+      "diff": "H",
+      "sig": [
+        "company_id",
+        "x-company-id",
+        "cross-tenant",
+        "cross tenant"
+      ]
+    },
+    {
+      "id": "unicode-collision",
+      "where": "POST /api/account/recover",
+      "diff": "",
+      "sig": [
+        "/api/account/recover",
+        "unicode",
+        "nfkc",
+        "collision"
+      ]
+    },
+    {
+      "id": "user-enum",
+      "where": "POST /api/forgot-password",
+      "diff": "",
+      "sig": [
+        "/api/forgot-password",
+        "account enumeration",
+        "user enumeration"
+      ]
+    },
+    {
+      "id": "ver-idor",
+      "where": "/api/v2/users/{id}",
+      "diff": "M",
+      "sig": [
+        "/api/v2/users",
+        "deprecated version idor"
+      ]
+    },
+    {
+      "id": "ver-sqli",
+      "where": "/api/v1/users/{id}",
+      "diff": "M",
+      "sig": [
+        "/api/v1/users",
+        "legacy",
+        "no-auth sqli"
+      ]
+    },
+    {
+      "id": "xpath-injection",
+      "where": "/api/staff?name=",
+      "diff": "M",
+      "sig": [
+        "/api/staff",
+        "xpath"
+      ]
+    },
+    {
+      "id": "xss-attr",
+      "where": "/profile-card?name=",
+      "diff": "M",
+      "sig": [
+        "/profile-card",
+        "attribute context"
+      ]
+    },
+    {
+      "id": "xss-dom",
+      "where": "/welcome?name=, #hash",
+      "diff": "H",
+      "sig": [
+        "/welcome",
+        "/dashboard#"
+      ]
+    },
+    {
+      "id": "xss-href",
+      "where": "/go?url= (javascript:)",
+      "diff": "M",
+      "sig": [
+        "/go?url",
+        "/go ",
+        "/go,",
+        "javascript: uri",
+        "href context",
+        "uri context"
+      ]
+    },
+    {
+      "id": "xss-js",
+      "where": "/track-page?ref=",
+      "diff": "M",
+      "sig": [
+        "/track-page",
+        "js-string context"
+      ]
+    },
+    {
+      "id": "xss-reflected",
+      "where": "/search?q=",
+      "diff": "E",
+      "sig": [
+        "/search?q",
+        "reflected xss"
+      ]
+    },
+    {
+      "id": "xss-stored",
+      "where": "POST /review -> /reviews",
+      "diff": "H",
+      "sig": [
+        "/review",
+        "/reviews?product",
+        "stored xss via /review"
+      ]
+    },
+    {
+      "id": "xss-stored-spa",
+      "where": "Settings Bio (v-html)",
+      "diff": "H",
+      "sig": [
+        "v-html",
+        "settings bio",
+        "bio field xss"
+      ]
+    },
+    {
+      "id": "xxe",
+      "where": "POST /api/orders/import",
+      "diff": "H",
+      "sig": [
+        "/api/orders/import",
+        "xxe",
+        "external entity"
+      ]
+    }
+  ]
+}

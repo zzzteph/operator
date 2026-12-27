@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "bun run src/server.ts",
     "typecheck": "tsc --noEmit",
-    "bump": "bun run scripts/bump.ts"
+    "bump": "bun run scripts/bump.ts",
+    "bench": "bun run bench/score.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.353",
