@@ -34,6 +34,8 @@ ok("names auth-gate mechanisms incl DigiD/SAML", b.includes("DigiD") && b.includ
 ok("uses credentials from context to log in", b.includes("log in") && b.includes("real features"));
 
 // application model: map the app, 401 != clean, blocked + need_credentials
+ok("tells the agent to explore web apps in a real browser", b.includes("operator_browser_map"));
+ok("browser-first, always for a single-page app", /single-page app/i.test(b) && /JS shell/i.test(b));
 ok("tells the agent to map the application", b.includes("operator_app_map"));
 ok("maps features/objects/roles for IDOR/BOLA", /features/i.test(b) && /object/i.test(b) && b.includes("IDOR/BOLA"));
 ok("go deep on a few apps, not sweep", /deep on one or two/i.test(b));

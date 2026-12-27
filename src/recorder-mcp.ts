@@ -14,6 +14,8 @@ import { z } from "zod";
 import * as store from "./store.ts";
 import { SCOPE_RULES, inScope, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 import { fmtBytes, sendHttp } from "./http-evidence.ts";
+import { join } from "node:path";
+import { mkdirSync } from "node:fs";
 import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
   derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, type Phase,
@@ -351,6 +353,71 @@ server.registerTool("app_map", {
   const f = t?.features.length ?? 0, o = t?.objects.length ?? 0, r = t?.roles.length ?? 0;
   const hint = o === 0 ? " No object ids yet — find real ids (from the UI, API responses, or JS) so you can actually test access control." : "";
   return ok(`mapped "${t?.name ?? target}" <${AUTH_LABEL[t?.authState ?? "unknown"]}> — ${f} feature(s), ${o} object type(s), ${r} role(s).${hint}`);
+});
+
+server.registerTool("browser_map", {
+  title: "Explore a web app in a real browser and map it",
+  description: "Drive a real headless Chromium to EXPLORE an application the way a user's browser does — render it, " +
+    "run its JavaScript, and crawl a few same-origin pages from the url. Use it on ANY web app before you test it, " +
+    "and ALWAYS on a single-page app: curl only sees the empty JS shell, so without this you are blind to the real " +
+    "attack surface. It returns the API calls the app actually fires (XHR/fetch), its forms and login, in-app routes, " +
+    "object ids worth testing for IDOR/BOLA, auth signals and console errors, and attaches a screenshot of each page " +
+    "as evidence. Discovered endpoints are recorded as assets; pass a target id to also seed its app map (objects + " +
+    "auth state). Then test the endpoints it finds with operator_http_request and record the app model with operator_app_map.",
+  inputSchema: {
+    url: z.string().describe("The app's entry URL (in scope), e.g. https://portal.example.com/"),
+    target: z.string().optional().describe("Target id from operator_target_add — seeds its app map with what the browser finds"),
+    max_pages: z.number().min(1).max(15).optional().describe("Same-origin pages to crawl (default 6)"),
+    wait_ms: z.number().min(200).max(8000).optional().describe("How long to wait for network idle per page, ms (default 1500)"),
+  },
+}, async ({ url, target, max_pages, wait_ms }) => {
+  if (!inScope(url, scopeNow())) return refuse(`${url} is out of scope; nothing was opened. Check operator_scope_get.`);
+  if (target && !store.getTarget(SESSION!, target)) return refuse(`unknown target "${target}". Register it with operator_target_add first.`);
+  const outDir = join(store.workspaceDir(SESSION!), "shots");
+  try { mkdirSync(outDir, { recursive: true }); } catch { /* best effort */ }
+  const runner = join(import.meta.dir, "..", "scripts", "browser-map.cjs");
+  let res: any;
+  try {
+    const proc = Bun.spawn([process.execPath, runner, JSON.stringify({ url, maxPages: max_pages ?? 6, waitMs: wait_ms ?? 1500, outDir })], { stdout: "pipe", stderr: "pipe" });
+    const killer = setTimeout(() => { try { proc.kill(); } catch { /* already gone */ } }, 180_000);
+    const text = await new Response(proc.stdout).text();
+    await proc.exited; clearTimeout(killer);
+    res = JSON.parse(text.trim() || "{}");
+  } catch (e: any) {
+    return refuse(`browser exploration failed to run: ${e?.message ?? e}. Chromium/node may be unavailable here — fall back to operator_http_request.`);
+  }
+  if (!res?.ok) return refuse(`browser could not open ${url}: ${res?.err ?? "unknown error"}. Fall back to operator_http_request.`);
+
+  let shots = 0;
+  for (const p of res.pages ?? []) if (p.shot) { store.attachScreenshot({ sessionId: SESSION!, path: p.shot, caption: `${p.title ?? ""} ${p.url}`.trim() }); shots++; }
+  const assets = [
+    ...(res.api ?? []).map((a: any) => ({ kind: "endpoint" as const, value: `${a.method} ${a.url}`, meta: { status: a.status } })),
+    ...(res.links ?? []).map((l: string) => ({ kind: "url" as const, value: l })),
+  ];
+  const nAssets = assets.length ? store.recordAssets(SESSION!, assets) : 0;
+  if (target) {
+    const a = res.auth ?? {};
+    const authState = a.tokenStored ? "credentialed" : (a.loginForm || a.saw401) ? "auth_wall" : "unauthenticated";
+    store.setAppMap(SESSION!, target, {
+      objects: (res.objects ?? []).map((o: any) => ({ type: o.type, id: o.id, note: "seen in a browser API call" })),
+      authState,
+    });
+  }
+  store.logEvent(SESSION!, "browser.map", { url, pages: res.pages?.length ?? 0, api: res.api?.length ?? 0, shots, assets: nAssets, auth: res.auth }, "browser_map");
+
+  const a = res.auth ?? {};
+  const apiLines = (res.api ?? []).slice(0, 15).map((x: any) => `  ${x.method} ${x.url}${x.status != null ? ` [${x.status}]` : ""}`).join("\n");
+  const objs = (res.objects ?? []).map((o: any) => `${o.type}#${o.id}`).join(", ");
+  const authLine = a.loginForm ? "a login form is present" : a.tokenStored ? "a token is stored (looks authenticated)" : a.saw401 ? "saw 401/403 (walled)" : "no login seen (public)";
+  const lines = [
+    `Explored ${res.pages?.length ?? 0} page(s) of ${url}; attached ${shots} screenshot(s); recorded ${nAssets} asset(s).`,
+    `Auth: ${authLine}.${res.consoleErrors?.length ? ` ${res.consoleErrors.length} console error(s).` : ""}`,
+    apiLines ? `API calls the app fires (test these with operator_http_request):\n${apiLines}` : "No XHR/fetch seen — crawl more pages or trigger the app's actions.",
+    objs ? `Object ids for IDOR/BOLA: ${objs}` : "",
+    res.forms?.length ? `${res.forms.length} form(s) found — test their inputs.` : "",
+    `Now record what this app DOES with operator_app_map (features, roles) and test the endpoints above.${a.loginForm ? " If you lack credentials for the login, work the login/SSO/registration/password-reset surface, then operator_need_credentials." : ""}`,
+  ].filter(Boolean);
+  return ok(lines.join("\n"));
 });
 
 server.registerTool("need_credentials", {
