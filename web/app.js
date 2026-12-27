@@ -1493,7 +1493,9 @@ function describe(e) {
   if (t === "asset.record") return ["", `${plural(p.count || 0, "asset")} recorded`];
   if (t === "tools.detected") return ["", `Toolbox ready · ${num((p.present || []).length)} CLI tools on PATH${p.missing && p.missing.length ? ` <span class="muted">· missing: ${esc(p.missing.join(", "))}</span>` : ""}`];
   if (t === "target.add") return ["sub", `Target registered <b>${esc(short(p.name || "", 120))}</b>${p.kind && p.kind !== "app" ? ` <span class="muted">· ${esc(p.kind)}</span>` : ""}`];
-  if (t === "coverage.record") return ["ok", `Checklist · <b>${esc(p.class || "")}</b> ${p.outcome === "found" ? "finding" : p.outcome === "na" ? "n/a" : "clean"}${p.target && p.target !== "recon" ? "" : " <span class=\"muted\">· recon</span>"}`];
+  if (t === "coverage.record") return [p.outcome === "blocked" ? "warn" : "ok", `Checklist · <b>${esc(p.class || "")}</b> ${p.outcome === "found" ? "finding" : p.outcome === "na" ? "n/a" : p.outcome === "blocked" ? "needs creds" : "clean"}${p.target && p.target !== "recon" ? "" : " <span class=\"muted\">· recon</span>"}`];
+  if (t === "app.map") return ["sub", `Mapped app · <b>${num(p.features || 0)}</b> feature(s), <b>${num(p.objects || 0)}</b> object type(s)${p.roles ? `, ${num(p.roles)} role(s)` : ""}${p.auth_state ? ` <span class="muted">· ${esc(p.auth_state)}</span>` : ""}`];
+  if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
   if (t === "demo.seed") return ["", `Demo data loaded (${num(p.n)} endpoints)`];
@@ -1516,6 +1518,7 @@ function describe(e) {
   if (t === "guard.recon") return ["warn", `<b>${num(p.newAssets)} endpoints catalogued, nothing confirmed</b> — told the agent to stop enumerating and exploit a concrete app`];
   if (t === "guard.unfinished") return ["warn", `<b>Said DONE with ${num(p.proposed)} ${p.proposed === 1 ? "lead" : "leads"} still untested</b> — sent it back to test or abandon each before finishing`];
   if (t === "guard.coverage" && p.kind === "scope") return ["warn", `<b>Said DONE but ${num(p.gap || 0)} in-scope ${p.gap === 1 ? "domain has" : "domains have"} no target</b> — sent it back to cover the rest of the scope`];
+  if (t === "guard.coverage" && p.kind === "credentials") return ["warn", `<b>Said DONE with apps only tested unauthenticated</b> — sent it back to exhaust the pre-auth surface and record what credentials it needs`];
   if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
@@ -1874,8 +1877,9 @@ const PLAN_RECON = [["subdomains", "Subdomains"], ["resolve_probe", "Resolve & p
 const PLAN_APP = [["route_discovery", "Routes"], ["authn_authz", "Auth & SSO"], ["access_control", "Access control"],
   ["injection", "Injection"], ["ssrf", "SSRF"], ["business_logic", "Business logic"], ["misconfig", "Misconfig"], ["known_cve", "Known CVEs"]];
 const PLAN_PHASES = [["recon", "Recon"], ["testing", "Testing"], ["correlation", "Correlation"]];
-const COV_WORD = { clean: "clean", found: "finding", na: "n/a" };
-function covClass(outcome) { return outcome === "found" ? "cov-found" : outcome === "na" ? "cov-na" : outcome === "clean" ? "cov-clean" : "cov-pending"; }
+const COV_WORD = { clean: "clean", found: "finding", na: "n/a", blocked: "needs creds" };
+function covClass(outcome) { return outcome === "found" ? "cov-found" : outcome === "na" ? "cov-na" : outcome === "blocked" ? "cov-blocked" : outcome === "clean" ? "cov-clean" : "cov-pending"; }
+const AUTH_BADGE = { credentialed: ["auth-in", "logged in"], auth_wall: ["auth-wall", "auth-walled"], unauthenticated: ["auth-none", "no auth"], unknown: ["auth-unk", "auth?"] };
 function classChips(template, cells) {
   const by = Object.fromEntries((cells || []).map((c) => [c.class, c]));
   return `<div class="cov-chips">${template.map(([k, label]) => {
@@ -1903,19 +1907,37 @@ async function renderPlan(b) {
       <span class="sb-count">${dom.length - gap.length}/${dom.length}</span> in-scope domains have a target${gap.length
         ? ` · <span class="muted">untouched: ${gap.slice(0, 12).map((d) => `<span class="mono">${esc(d)}</span>`).join(", ")}${gap.length > 12 ? `, +${gap.length - 12} more` : ""}</span>`
         : " · all reached"}</div>` : "";
+  const authBadge = (st) => { const a = AUTH_BADGE[st || "unknown"] || AUTH_BADGE.unknown; return `<span class="auth-badge ${a[0]}">${esc(a[1])}</span>`; };
+  const mapRow = (t) => {
+    const parts = [];
+    if (t.features && t.features.length) parts.push(`<div class="map-row"><span class="map-k">features</span> ${t.features.slice(0, 8).map((f) => `<span class="map-chip">${esc(f.name)}</span>`).join("")}${t.features.length > 8 ? `<span class="muted"> +${t.features.length - 8}</span>` : ""}</div>`);
+    if (t.objects && t.objects.length) parts.push(`<div class="map-row"><span class="map-k">objects</span> ${t.objects.slice(0, 8).map((o) => `<span class="map-chip mono" title="test for IDOR/BOLA">${esc(o.type)}${o.id ? `=${esc(o.id)}` : ""}</span>`).join("")}</div>`);
+    if (t.roles && t.roles.length) parts.push(`<div class="map-row"><span class="map-k">roles</span> ${t.roles.slice(0, 10).map((r) => `<span class="map-chip">${esc(r)}</span>`).join("")}</div>`);
+    return parts.join("");
+  };
   const targetCard = (t) => `
     <div class="tgt">
-      <div class="tgt-head"><span class="tgt-name">${esc(t.name)}</span>
-        <span class="tgt-meta">${t.pending.length ? `${t.covered.length}/${PLAN_APP.length} covered` : "fully covered"}${t.tech ? ` · ${esc(t.tech)}` : ""}${t.hosts && t.hosts.length ? ` · ${plural(t.hosts.length, "host")}` : ""}</span></div>
+      <div class="tgt-head"><span class="tgt-name">${esc(t.name)} ${authBadge(t.authState)}</span>
+        <span class="tgt-meta">${t.pending.length ? `${t.covered.length}/${PLAN_APP.length} covered` : "fully covered"}${t.blocked && t.blocked.length ? ` · <span class="needs-creds-tag">${t.blocked.length} need creds</span>` : ""}${t.tech ? ` · ${esc(t.tech)}` : ""}${t.hosts && t.hosts.length ? ` · ${plural(t.hosts.length, "host")}` : ""}</span></div>
       ${classChips(PLAN_APP, t.cells)}
+      ${mapRow(t)}
       ${t.skills && t.skills.length ? `<div class="tgt-skills">skills: ${t.skills.map((s) => `<span class="skill-chip">${esc(s)}</span>`).join(" ")}</div>` : ""}
       ${t.note ? `<div class="tgt-note">${esc(t.note)}</div>` : ""}</div>`;
+  const credsGap = v.credsGap || [];
+  const credsPanel = credsGap.length ? `
+    <section class="card creds-card"><div class="card-head"><h2 class="card-title">Credentials needed</h2>
+      <span class="n">${credsGap.length}</span></div>
+      <div class="card-body">
+        <p class="help">These apps are behind a login the agent couldn't get past, so their real attack surface — access control, IDOR/BOLA, business logic — was <b>not tested</b>. Provision a test account (two, for BOLA) and add it to the session's context, then re-run to go deeper.</p>
+        <div class="creds-list">${credsGap.map((name) => `<span class="creds-app">${esc(name)}</span>`).join("")}</div>
+      </div></section>` : "";
   b.innerHTML = `
     <section class="card"><div class="card-body">
       ${phaseStrip}
       ${breadth}
-      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes or an in-scope domain has no target; a class that doesn't apply is marked <b>n/a</b> with a reason.</p>
+      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes or an in-scope domain has no target; a class that doesn't apply is marked <b>n/a</b> with a reason. A login the agent can't get past is marked <b>needs creds</b>, not clean.</p>
     </div></section>
+    ${credsPanel}
     <section class="card"><div class="card-head"><h2 class="card-title">Recon checklist</h2>
       <span class="n">${v.recon.covered.length}/${PLAN_RECON.length}</span></div>
       <div class="card-body">${classChips(PLAN_RECON, v.recon.cells)}</div></section>
