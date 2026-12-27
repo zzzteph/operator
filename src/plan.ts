@@ -75,6 +75,24 @@ export interface TargetCoverage {
   name: string;
   covered: string[]; // class keys with a recorded cell
   pending: string[]; // app class keys with no cell yet
+  authState?: string; // decided auth posture (unknown until the agent sets it)
+  exchanges?: number; // real HTTP requests actually sent at this target's hosts
+  mapped?: boolean;   // app_map / browser_map characterised it (features recorded)
+  cells?: { class: string; outcome: string }[]; // recorded outcomes, for credible-coverage checks
+}
+
+// A target clears the depth floor by either being mapped in a browser (which itself drives real
+// requests) or having been hit with at least this many real HTTP exchanges. Below that, with no
+// map, a "covered" checklist is a claim the agent never backed with interaction.
+export const DEPTH_MIN_EXCHANGES = 4;
+function depthReached(t: TargetCoverage): boolean {
+  return !!t.mapped || (t.exchanges ?? 0) >= DEPTH_MIN_EXCHANGES;
+}
+// Did the agent claim it actually tested something here (vs. marking every class na = "nothing to
+// test")? Only apps that claim a result are held to the depth floor, so a dead-domain placeholder
+// (all na) can't deadlock the run.
+function claimsTested(t: TargetCoverage): boolean {
+  return (t.cells ?? []).some((c) => c.outcome === "clean" || c.outcome === "found");
 }
 export interface PlanState {
   reconPending: string[];     // recon class keys still uncovered
@@ -225,6 +243,38 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
       message: `Not done — ${stillPending.length} of ${st.targets.length} target(s) still have uncovered checks. ` +
         `Next: "${next.name}" — cover ${next.pending.join(", ")}. Test each, then operator_coverage_record it ` +
         `(clean with evidence, found linked to a finding, or na with a reason). operator_plan_get shows the full board.`,
+    };
+  }
+  // AUTH POSTURE: every registered app must have a decided posture before the run can finish.
+  // "unknown" is a decision never made — and it is exactly how this run slips past the credentials
+  // gate below (which keys on auth_wall). On a mass scan the cheap path is to register an app, poke
+  // its front door unauthenticated, and never establish whether a login even exists. Force the call.
+  const undecided = st.targets.filter((t) => !t.authState || t.authState === "unknown");
+  if (undecided.length) {
+    const show = undecided.slice(0, 8).map((t) => t.name).join(", ") + (undecided.length > 8 ? `, and ${undecided.length - 8} more` : "");
+    return {
+      phase, blocked: true, kind: "auth",
+      message: `${undecided.length} app(s) have no decided auth posture: ${show}. "unknown" means you never` +
+        ` established whether there is a login — and the bugs that matter (access control, IDOR/BOLA, privilege` +
+        ` escalation, business logic) live behind one. For each, set it with operator_target_add: "unauthenticated"` +
+        ` (no login exists, the app is open), "credentialed" (you logged in and tested the real features), or` +
+        ` "auth_wall" (a login exists and you could not get past it — then call operator_need_credentials naming the` +
+        ` account you need). Decide every app before you finish.`,
+    };
+  }
+  // DEPTH FLOOR: the checklist is filled, but some apps were barely touched — registered and checked
+  // off without real interaction. A cell is a claim; real requests or a browser map are the proof.
+  // This is the core of the perimeter-not-apps failure: 16 targets, 30 requests, 0 browser opens.
+  const thin = st.targets.filter((t) => claimsTested(t) && !depthReached(t));
+  if (thin.length) {
+    const show = thin.slice(0, 8).map((t) => t.name).join(", ") + (thin.length > 8 ? `, and ${thin.length - 8} more` : "");
+    return {
+      phase, blocked: true, kind: "depth",
+      message: `${thin.length} app(s) are marked covered but barely tested — fewer than ${DEPTH_MIN_EXCHANGES} real` +
+        ` requests each and never opened in a browser: ${show}. Registering a target is the START of work on it, not` +
+        ` the finish. For each: open it with operator_browser_map, map its real functionality and objects with` +
+        ` operator_app_map, and exercise its actual features with real inputs and real identities. A checklist filled` +
+        ` from the front door with a couple of curls is not coverage — that is how a scan finds only the perimeter.`,
     };
   }
   // scope breadth: registered targets are all covered, but whole in-scope domains have no target.

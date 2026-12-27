@@ -205,6 +205,13 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     counts as untested and the run will send you back to it.`,
     `  3. CORRELATION. Once every target is covered, look across them — shared stacks, one SSO/IdP, reused`,
     `     credentials, dev↔prod pairs — and chain what combines into more impact with operator_chain_record.`,
+    `Registering a target is the START of work on it, not the finish. A big scope tempts you to register many apps,`,
+    `poke each one's front door with a curl or two, and move on — that finds only the perimeter (version banners,`,
+    `introspection, health pages), never the application bugs. operator holds you to a floor per app: you must decide`,
+    `its auth posture (unauthenticated / credentialed / auth_wall — never leave it "unknown"), and you must actually`,
+    `interact with it — open it in a browser or send real requests against its real features — before its checklist`,
+    `counts. An app you only read from the outside is untested, however many classes you tick. Go deep on the apps you`,
+    `have before you reach for more.`,
     `This checklist is a floor, not a script: the minimum you must examine and prove you examined, never the limit`,
     `of what to try — keep driving your own strongest leads in parallel. The run will not end while a target has`,
     `uncovered classes, so when one genuinely does not apply, mark it na with a reason instead of leaving it blank.`,
@@ -581,8 +588,17 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       if (view) {
         const dec = plan.coverageGate(view.state, { correlationNudged, credsNudged, hints: plan.correlationHints(view.targets) });
         if (dec.blocked) {
+          // Include the auth/depth dimensions so genuine progress (deciding a posture, actually
+          // testing an app) changes the signature and resets the stall counter — otherwise the
+          // new gates would look "stalled" while the agent is in fact making headway, and get
+          // waved through after COVERAGE_STALL_MAX.
+          const undecidedN = view.state.targets.filter((t) => !t.authState || t.authState === "unknown").length;
+          const thinN = view.state.targets.filter((t) =>
+            (t.cells ?? []).some((c) => c.outcome === "clean" || c.outcome === "found") &&
+            !(t.mapped || (t.exchanges ?? 0) >= plan.DEPTH_MIN_EXCHANGES)).length;
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
-            view.state.targets.map((t) => t.pending.length).join(",") + `|${(view.state.scopeGap ?? []).length}`;
+            view.state.targets.map((t) => t.pending.length).join(",") +
+            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;

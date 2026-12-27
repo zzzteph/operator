@@ -30,6 +30,10 @@ function harness(id: string) {
 }
 const coverRecon = (id: string) => { for (const k of RECON_KEYS) store.recordCoverage(id, { targetId: RECON_TARGET, cls: k, outcome: "clean", evidence: "x" }); };
 const coverTarget = (id: string, tid: string) => { for (const k of APP_KEYS) store.recordCoverage(id, { targetId: tid, cls: k, outcome: "clean", evidence: "x" }); };
+// Clear the per-app depth floor the way a real run does: decide the auth posture and map the app
+// (features recorded ⇒ it was actually opened/characterised), so the gate advances past the new
+// auth/depth stages to scope/correlation.
+const deepen = (id: string, tid: string) => store.setAppMap(id, tid, { features: [{ name: "home", note: "mapped" }], authState: "unauthenticated" });
 
 // --- A: DONE during recon (nothing covered) is held and sent back to recon ---
 const a = store.createSession({ title: "a", goalText: "g", scopeJson: SCOPE, configJson: "{}" });
@@ -55,7 +59,7 @@ const c = store.createSession({ title: "c", goalText: "g", scopeJson: SCOPE, con
 store.setStatus(c, "running");
 coverRecon(c);
 const tC = store.addTarget(c, { name: "api", hosts: ["api.example.com"] });
-coverTarget(c, tC);
+coverTarget(c, tC); deepen(c, tC);
 const HC = harness(c);
 HC.done();
 ok("C: first DONE pushes the correlation pass (not finished)", HC.ends() === 0 && HC.resumes.length === 1 && /correlat/i.test(HC.resumes[0]));
@@ -97,14 +101,14 @@ const g = store.createSession({ title: "g", goalText: "g",
 store.setStatus(g, "running");
 coverRecon(g);
 const tG = store.addTarget(g, { name: "api", hosts: ["api.example.com"] });
-coverTarget(g, tG);
+coverTarget(g, tG); deepen(g, tG);
 const HG = harness(g);
 HG.done();
 ok("G: DONE with an untouched in-scope domain does NOT finish", HG.ends() === 0 && HG.resumes.length === 1);
 ok("G: nudge names the untouched domain", /other\.com/.test(HG.resumes[0]) && /no target/.test(HG.resumes[0]));
 // registering a target for the second domain clears the gap → next DONE moves on to correlation
 const tG2 = store.addTarget(g, { name: "other site", hosts: ["www.other.com"] });
-coverTarget(g, tG2);
+coverTarget(g, tG2); deepen(g, tG2);
 HG.done();
 ok("G: covering the second domain advances to the correlation pass", /correlat/i.test(HG.resumes[HG.resumes.length - 1]));
 

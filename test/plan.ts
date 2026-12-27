@@ -5,7 +5,7 @@ import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
-  isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, type PlanState,
+  isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, DEPTH_MIN_EXCHANGES, type PlanState,
 } from "../src/plan";
 import * as store from "../src/store";
 
@@ -26,8 +26,8 @@ const reconState: PlanState = { reconPending: RECON_KEYS.slice(), targets: [] };
 ok("phase: nothing done → recon", derivePhase(reconState) === "recon");
 ok("phase: recon done but no targets → recon", derivePhase({ reconPending: [], targets: [] }) === "recon");
 ok("phase: recon done + a pending target → testing", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: [], pending: ["injection"] }] }) === "testing");
-ok("phase: recon done + all targets covered → correlation", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: APP_KEYS, pending: [] }] }) === "correlation");
-ok("phase: a target still pending holds it in testing", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: APP_KEYS, pending: [] }, { id: "t2", name: "y", covered: [], pending: ["ssrf"] }] }) === "testing");
+ok("phase: recon done + all targets covered → correlation", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }) === "correlation");
+ok("phase: a target still pending holds it in testing", derivePhase({ reconPending: [], targets: [{ id: "t1", name: "x", covered: APP_KEYS, pending: [], authState: "unauthenticated" }, { id: "t2", name: "y", covered: [], pending: ["ssrf"] }] }) === "testing");
 
 // ---- coverageGate ----
 const gRecon = coverageGate(reconState);
@@ -38,9 +38,9 @@ const gTest = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "port
 ok("gate(testing): blocked and focuses the pending target", gTest.blocked && gTest.phase === "testing" && gTest.focus === "tA");
 ok("gate(testing): names the target and its pending classes", gTest.message!.includes("portal") && gTest.message!.includes("injection") && gTest.message!.includes("ssrf"));
 
-const gTestDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [] }] });
+const gTestDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] });
 ok("gate(correlation, first): blocked, pushes the correlation pass", gTestDone.blocked && gTestDone.phase === "correlation" && /correlat/i.test(gTestDone.message!));
-const gCorrDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [] }] }, { correlationNudged: true });
+const gCorrDone = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }, { correlationNudged: true });
 ok("gate(correlation, after nudge): no longer blocked", !gCorrDone.blocked && gCorrDone.phase === "correlation");
 
 // ---- discovery-artifact rule ----
@@ -71,7 +71,7 @@ const hFound = correlationHints([
 ]);
 ok("hints: finding on a clustered target → replay", hFound.some((h) => /confirmed/.test(h) && /shopB/.test(h)));
 ok("hints: nothing shared → no stack/idp hints", correlationHints([{ name: "lone", tech: "Rails" }]).every((h) => !/replays|SAML/.test(h)));
-const gHints = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "x", covered: APP_KEYS, pending: [] }] }, { hints: ["LEAD-ONE marker"] });
+const gHints = coverageGate({ reconPending: [], targets: [{ id: "tA", name: "x", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }, { hints: ["LEAD-ONE marker"] });
 ok("gate(correlation): includes provided hints", gHints.message!.includes("LEAD-ONE marker"));
 
 // ---- scope breadth (blind-spot veto) ----
@@ -88,13 +88,13 @@ ok("scopeGapOf: domains with no target are the gap", JSON.stringify(scopeGapOf([
 ok("scopeGapOf: all touched → empty", scopeGapOf(["acme.test"], [{ hosts: ["a.acme.test"] }]).length === 0);
 // gate: all registered targets covered, but a scope domain is untouched → scope veto (not correlation)
 const gGap = coverageGate({ reconPending: [], scopeGap: ["delta.test", "epsilon.test"],
-  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] });
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] });
 ok("gate(scope): blocked with kind scope", gGap.blocked && gGap.kind === "scope");
 ok("gate(scope): names untouched domains", gGap.message!.includes("delta.test") && gGap.message!.includes("epsilon.test"));
 ok("gate(scope): fires before correlation", gGap.message!.includes("no target") && !/correlation pass/i.test(gGap.message!));
 // no gap → falls through to correlation
 const gNoGap = coverageGate({ reconPending: [], scopeGap: [],
-  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] });
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] });
 ok("gate(no gap): proceeds to correlation", gNoGap.kind === "correlation");
 
 // ---- store round-trip ----
@@ -155,14 +155,38 @@ ok("credsGap: credentialed/clean app is not a gap", credsGapOf([{ name: "ok", au
 
 // the credentials gate fires once, before correlation, then yields
 const gCreds = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["portal", "api"],
-  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] });
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] });
 ok("gate(credentials): blocked with kind credentials", gCreds.blocked && gCreds.kind === "credentials");
 ok("gate(credentials): names the walled apps + the tool", gCreds.message!.includes("portal") && gCreds.message!.includes("api") && gCreds.message!.includes("operator_need_credentials"));
 ok("gate(credentials): fires before correlation", !/correlation pass/i.test(gCreds.message!));
 const gCredsDone = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["portal"],
-  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] }, { credsNudged: true });
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }, { credsNudged: true });
 ok("gate(credentials, after nudge): proceeds to correlation", gCredsDone.kind === "correlation");
-ok("gate(no creds gap): skips straight to correlation", coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [] }] }).kind === "correlation");
+ok("gate(no creds gap): skips straight to correlation", coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }).kind === "correlation");
+
+// ---- auth-posture gate: no target may finish with an undecided ("unknown") posture ----
+const gAuthUnknown = coverageGate({ reconPending: [], scopeGap: [], targets: [
+  { id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unknown", mapped: true },
+  { id: "t2", name: "api", covered: APP_KEYS, pending: [] /* authState missing */, mapped: true },
+] });
+ok("gate(auth): undecided posture blocks with kind auth", gAuthUnknown.blocked && gAuthUnknown.kind === "auth");
+ok("gate(auth): names the undecided apps", gAuthUnknown.message!.includes("shop") && gAuthUnknown.message!.includes("api"));
+ok("gate(auth): fires before scope and correlation", !/correlation pass/i.test(gAuthUnknown.message!) && !/no target yet/i.test(gAuthUnknown.message!));
+ok("gate(auth): a decided posture clears it",
+  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "credentialed", mapped: true }] }).kind === "correlation");
+
+// ---- depth floor: a covered app that claims a result but was barely touched is sent back ----
+const gThin = coverageGate({ reconPending: [], scopeGap: [], targets: [
+  { id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 1, mapped: false, cells: [{ class: "injection", outcome: "clean" }] },
+] });
+ok("gate(depth): thin app blocks with kind depth", gThin.blocked && gThin.kind === "depth");
+ok("gate(depth): names the thin app and the real bar", gThin.message!.includes("shop") && /browser/i.test(gThin.message!));
+ok("gate(depth): a mapped app clears the floor",
+  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: true, cells: [{ class: "injection", outcome: "clean" }] }] }).kind === "correlation");
+ok("gate(depth): enough real exchanges clears the floor",
+  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: DEPTH_MIN_EXCHANGES, mapped: false, cells: [{ class: "injection", outcome: "clean" }] }] }).kind === "correlation");
+ok("gate(depth): an all-na app (claims nothing tested) is exempt, not trapped",
+  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "dead", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: false, cells: APP_KEYS.map((k) => ({ class: k, outcome: "na" })) }] }).kind === "correlation");
 
 // store round-trip for the application model
 const aid = store.addTarget(sid, { name: "billing app", kind: "app", hosts: ["billing.example.com"], tech: "Rails", authState: "unauthenticated" });

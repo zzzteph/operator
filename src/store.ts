@@ -9,7 +9,7 @@ import * as log from "./log.ts";
 import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
-import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
+import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, baseDomain, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
 import { deriveIntents, rank as rankIntents } from "./frontier.ts";
 import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
 
@@ -980,6 +980,36 @@ export function coverageCells(sessionId: string): CoverageRow[] {
   return open().query(`SELECT * FROM coverage WHERE session_id=? ORDER BY target_id, class`).all(sessionId) as CoverageRow[];
 }
 
+/** Normalise a host for exact per-app matching: lowercase, no scheme/path/port, no leading "*.".
+ *  Unlike baseDomain this does NOT collapse to eTLD+1 — api.x.com and shop.x.com are different
+ *  apps, and crediting one app's requests to a sibling subdomain is exactly how a per-app depth
+ *  floor would get defeated on a single-domain mass scan (every target reading the whole total). */
+function hostKey(h: string): string {
+  let s = (h || "").toLowerCase().trim().replace(/^[a-z]+:\/\//, "").replace(/^\*\./, "");
+  s = s.split("/")[0]!.split("?")[0]!.split("#")[0]!.replace(/\.$/, "").replace(/:\d+$/, "");
+  return s;
+}
+/** Distinct (method + path) HTTP exchanges per exact host — the real-interaction signal behind the
+ *  coverage gate's depth floor. Keyed by full host so it credits only the app actually hit. Re-hitting
+ *  one URL counts once, so "depth" means breadth of surface exercised, not a retry loop. */
+export function exchangeHostHits(sessionId: string): Map<string, number> {
+  const rows = open().query(`SELECT method, url FROM exchanges WHERE session_id=?`).all(sessionId) as { method: string; url: string }[];
+  const perHost = new Map<string, Set<string>>();
+  for (const r of rows) {
+    let host = "", path = "";
+    try { const u = new URL(r.url); host = u.host; path = u.pathname; }
+    catch { const m = (r.url || "").match(/^[a-z]+:\/\/([^/]+)(\/[^?#]*)?/i); if (m) { host = m[1]!; path = m[2] || "/"; } }
+    const k = hostKey(host);
+    if (!k) continue;
+    const set = perHost.get(k) ?? new Set<string>();
+    set.add(`${(r.method || "GET").toUpperCase()} ${path}`);
+    perHost.set(k, set);
+  }
+  const out = new Map<string, number>();
+  for (const [k, set] of perHost) out.set(k, set.size);
+  return out;
+}
+
 /** Assemble the full plan view: the recon checklist, every target with its coverage, and the
  *  derived phase. Shared by the recorder's plan_get tool, the server's plan endpoint, and the
  *  orchestrator's coverage gate, so all three agree. */
@@ -993,20 +1023,28 @@ export function planView(sessionId: string) {
   const reconCells = byTarget.get(RECON_TARGET) ?? [];
   const reconCovered = reconCells.map((c) => c.class);
   const parseArr = (s: string) => { try { const v = JSON.parse(s || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
+  // Real interaction per target, matched by the exchange URL's host to the target's hosts. This is
+  // the depth signal the coverage gate uses: a filled checklist with near-zero exchanges and no map
+  // is a claim, not a tested app. Counts distinct method+path so re-hitting one URL isn't "depth".
+  const exByHost = exchangeHostHits(sessionId);
   const targets = listTargets(sessionId).map((t) => {
     const tc = byTarget.get(t.id) ?? [];
     const covered = tc.map((c) => c.class);
+    const hosts = parseArr(t.hosts_json) as string[];
+    const features = parseArr(t.features_json) as AppFeature[];
+    const exchanges = hosts.reduce((n, h) => n + (exByHost.get(hostKey(h)) ?? 0), 0);
     return {
       id: t.id, name: t.name, kind: t.kind, tech: t.tech, note: t.note,
-      hosts: parseArr(t.hosts_json) as string[],
+      hosts,
       authState: t.auth_state || "unknown",
-      features: parseArr(t.features_json) as AppFeature[],
+      features,
       objects: parseArr(t.objects_json) as AppObject[],
       roles: parseArr(t.roles_json) as string[],
       cells: tc.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })),
       blocked: tc.filter((c) => c.outcome === "blocked").map((c) => c.class),
       skills: matchedSkills(`${t.tech ?? ""} ${t.note ?? ""}`).map((s) => s.id),
       covered, pending: pendingOf(APP_KEYS, covered),
+      exchanges, mapped: features.length > 0,
     };
   });
   let scope: { kind?: string; value: string }[] = [];
@@ -1016,7 +1054,11 @@ export function planView(sessionId: string) {
   const credsGap = credsGapOf(targets.map((t) => ({ name: t.name, authState: t.authState, cells: t.cells })));
   const state: PlanState = {
     reconPending: pendingOf(RECON_KEYS, reconCovered),
-    targets: targets.map((t) => ({ id: t.id, name: t.name, covered: t.covered, pending: t.pending })),
+    targets: targets.map((t) => ({
+      id: t.id, name: t.name, covered: t.covered, pending: t.pending,
+      authState: t.authState, exchanges: t.exchanges, mapped: t.mapped,
+      cells: t.cells.map((c) => ({ class: c.class, outcome: c.outcome })),
+    })),
     scopeGap, credsGap,
   };
   return {

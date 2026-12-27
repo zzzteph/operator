@@ -1540,6 +1540,8 @@ function describe(e) {
   if (t === "guard.unfinished") return ["warn", `<b>Said DONE with ${num(p.proposed)} ${p.proposed === 1 ? "lead" : "leads"} still untested</b> — sent it back to test or abandon each before finishing`];
   if (t === "guard.coverage" && p.kind === "scope") return ["warn", `<b>Said DONE but ${num(p.gap || 0)} in-scope ${p.gap === 1 ? "domain has" : "domains have"} no target</b> — sent it back to cover the rest of the scope`];
   if (t === "guard.coverage" && p.kind === "credentials") return ["warn", `<b>Said DONE with apps only tested unauthenticated</b> — sent it back to exhaust the pre-auth surface and record what credentials it needs`];
+  if (t === "guard.coverage" && p.kind === "auth") return ["warn", `<b>Said DONE with apps whose auth posture is undecided</b> — sent it back to decide each (unauthenticated / credentialed / auth_wall) before finishing`];
+  if (t === "guard.coverage" && p.kind === "depth") return ["warn", `<b>Said DONE with apps marked covered but barely tested</b> — sent it back to open each in a browser and exercise its real features, not just the front door`];
   if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
   if (t === "guard.verify") return ["warn", `<b>Said DONE with ${num(p.unverified || 0)} finding(s) unverified</b> — sent it back to verify each against the oracle`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
