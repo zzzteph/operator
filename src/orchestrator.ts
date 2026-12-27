@@ -158,7 +158,13 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `    "SSRF via the avatar-import feature", "work the login/SSO surface"), derived from the apps and objects you have`,
     `    mapped. Call it whenever you are deciding what to do next and work the top item to a result — this is how you go`,
     `    deep instead of re-scanning the surface. operator_intent records a new lead you spot (so it is not lost) or closes`,
-    `    one you finished; recording coverage on a class already clears that class's intents for you.`,
+    `    one you finished. Recording coverage on a class clears that class's GENERIC intent — but a concrete intent on a`,
+    `    specific endpoint or object stays open until you close it (operator_intent close) or a finding lands on it, so the`,
+    `    run keeps pushing you to work each one.`,
+    `  • operator_ingest_spec turns an OpenAPI/Swagger JSON or a GraphQL __schema introspection result into one tracked`,
+    `    intent PER ENDPOINT. The moment you find a spec (/api/docs, /openapi.json, /swagger.json, /v2/api-docs, or a GraphQL`,
+    `    endpoint you can introspect), ingest it — a spec names endpoints and parameters that are NOT linked from the UI, and`,
+    `    this is how you test every operation instead of the handful you'd reach by hand.`,
     ``,
     `HOW THIS RUN IS STRUCTURED — operator keeps a coverage board so you never lose the thread on a large scope.`,
     `Work in three phases, and call operator_plan_get whenever you are deciding what to do next: it is your to-do`,
@@ -177,7 +183,8 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     each page. Then map what the application DOES with operator_app_map — its features and workflows, its roles,`,
     `     and the object types with real sample ids to pivot on for`,
     `     IDOR/BOLA (deal ids, user ids, report ids). You are testing an application, not a host: without this map`,
-    `     the access-control and business-logic checks are hollow. Then pull operator_next: it turns that map into a`,
+    `     the access-control and business-logic checks are hollow. If the app exposes an API spec (OpenAPI/Swagger JSON) or`,
+    `     a GraphQL endpoint, ingest it with operator_ingest_spec so every endpoint becomes a tracked lead. Then pull operator_next: it turns that map into a`,
     `     ranked frontier of concrete things to test (IDOR on a named object, injection in a named feature, the`,
     `     login/SSO surface) — work the top items to a result instead of re-scanning. Then cover every class and record it with`,
     `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested WITH the access it needs`,
@@ -449,6 +456,8 @@ export const RECON_CHECK = 50;   // tool calls between recon-vs-exploit balance 
 export const RECON_SPRAY = 80;   // this many new endpoints/hosts catalogued in a window with nothing newly confirmed → nudge toward depth
 export const FINISH_GATE_MAX = 3; // times a DONE is pushed back while hypotheses are still untested, before it's allowed through
 export const COVERAGE_STALL_MAX = 3; // consecutive DONEs with NO new coverage before the coverage gate lets the run end anyway
+export const FRONTIER_GATE_MAX = 4; // times a DONE is pushed back while concrete per-endpoint/object intents are still open
+export const FRONTIER_MIN_OPEN = 3; // don't hold the finish for fewer than this many open concrete leads
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
 export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
@@ -470,6 +479,17 @@ export function unfinishedNudge(count: number, titles: string[]): string {
 // which the agent pulls on demand with operator_plan_get. Keeps the push-back cheap in tokens.
 export function coverageNudge(dec: plan.GateDecision): string {
   return `operator: ${dec.message}`;
+}
+
+// The frontier gate sends this when the agent says DONE while concrete per-endpoint/object intents
+// are still open — the breadth it hasn't worked (often a spec it ingested). Capped by
+// FRONTIER_GATE_MAX so a run always terminates.
+export function frontierNudge(open: number): string {
+  return `operator: you called this done, but ${open} concrete lead(s) on your frontier are still open — specific ` +
+    `endpoints and objects (often from a spec you ingested) you have not tested yet. This is where the bugs you're ` +
+    `missing live: a class is not "covered" just because you found one bug in it. Pull operator_next and work the top ` +
+    `items to a result, then close each with operator_intent close (or record the finding). When a lead genuinely does ` +
+    `not apply, close it refuted with a reason. Keep going until the frontier is drained or only untestable leads remain.`;
 }
 
 // The top of the intent frontier, as a nudge block — the concrete redirect for a drifting or
@@ -509,6 +529,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let waiting = false; // the agent ended its turn while background jobs were still running
   let ended = false;
   let finishBlocks = 0;      // times the finish-gate has pushed a DONE back for untested hypotheses
+  let frontierBlocks = 0;    // times the frontier-gate has pushed a DONE back for open concrete leads
   let correlationNudged = false; // the coverage gate has pushed once toward the correlation pass
   let credsNudged = false;       // the coverage gate has pushed once to surface the auth-wall creds gap
   let covStall = 0, lastCovSig = ""; // consecutive DONEs with no new coverage → eventually let it end
@@ -549,6 +570,22 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
           }
           store.logEvent(id, "guard.coverage.stalled", { phase: dec.phase });
         }
+      }
+    }
+    // Frontier gate: breadth. Don't finish while concrete per-endpoint/object intents are still
+    // open — the spec-ingested surface the agent hasn't worked, where the misses cluster. Capped
+    // (FRONTIER_GATE_MAX) so the run always terminates; after the cap the open leads stay visible in
+    // the frontier. syncIntents first so a just-recorded finding has auto-closed its endpoint. Only
+    // when there's a way to resume (unattended continue).
+    if (act?.resume && frontierBlocks < FRONTIER_GATE_MAX) {
+      let openLeads = 0;
+      try { store.syncIntents(id); openLeads = store.openScopedIntents(id); } catch {}
+      if (openLeads >= FRONTIER_MIN_OPEN) {
+        frontierBlocks++;
+        waiting = false; clearTimeout(wakeTimer);
+        store.logEvent(id, "guard.frontier", { open: openLeads, pushed: frontierBlocks });
+        act.resume(rootSession, frontierNudge(openLeads) + frontierHint(id, 6));
+        return;
       }
     }
     // Finish-gate: don't let the run end while the agent's own hypotheses are still untested —

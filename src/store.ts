@@ -156,6 +156,7 @@ function migrate(d: Database) {
     title TEXT NOT NULL, rationale TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open', priority INTEGER NOT NULL DEFAULT 0,
     source TEXT NOT NULL DEFAULT 'planner', result TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     UNIQUE(session_id, target_id, class, title)
   );
@@ -179,6 +180,8 @@ function migrate(d: Database) {
   try { d.exec("ALTER TABLE profiles ADD COLUMN price_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'custom'"); } catch { /* already present */ }
   try { d.exec("ALTER TABLE profiles ADD COLUMN verified_at INTEGER"); } catch { /* already present */ }
+  // Intents gained a scope (concrete endpoint/object direction vs. a generic class intent).
+  try { d.exec("ALTER TABLE intents ADD COLUMN scope TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
   // Findings carry their evidence: exchanges operator captured, or a command and its output.
   for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT", "retest TEXT"]) {
     try { d.exec(`ALTER TABLE findings ADD COLUMN ${col}`); } catch { /* already present */ }
@@ -928,7 +931,7 @@ export function planView(sessionId: string) {
 export interface IntentRow {
   id: string; session_id: string; target_id: string; class: string; title: string;
   rationale: string; status: string; priority: number; source: string; result: string;
-  created_at: number; updated_at: number;
+  scope: string; created_at: number; updated_at: number;
 }
 const INTENT_KEY = (t: string, c: string, title: string) => `${t}\u0000${c}\u0000${title}`;
 
@@ -947,24 +950,59 @@ export function syncIntents(sessionId: string): void {
   }));
   const d = open(); const ts = now();
   const derivedKeys = new Set(derived.map((i) => INTENT_KEY(i.targetId, i.cls, i.title)));
-  const ins = d.query(`INSERT OR IGNORE INTO intents (id,session_id,target_id,class,title,rationale,status,priority,source,result,created_at,updated_at)
-                       VALUES (?,?,?,?,?,?, 'open', ?, 'planner', '', ?, ?)`);
-  for (const i of derived) ins.run(uid("int"), sessionId, i.targetId, i.cls, i.title, i.rationale, i.priority, ts, ts);
+  const ins = d.query(`INSERT OR IGNORE INTO intents (id,session_id,target_id,class,title,rationale,status,priority,source,result,scope,created_at,updated_at)
+                       VALUES (?,?,?,?,?,?, 'open', ?, 'planner', '', ?, ?, ?)`);
+  for (const i of derived) ins.run(uid("int"), sessionId, i.targetId, i.cls, i.title, i.rationale, i.priority, i.scope, ts, ts);
   // prune planner intents that are no longer proposed (the direction is covered or gone)
   const stale = d.query(`SELECT id,target_id,class,title FROM intents WHERE session_id=? AND source='planner' AND status IN ('open','active')`)
     .all(sessionId) as { id: string; target_id: string; class: string; title: string }[];
   for (const r of stale) if (!derivedKeys.has(INTENT_KEY(r.target_id, r.class, r.title)))
     d.query(`UPDATE intents SET status='done', result='resolved', updated_at=? WHERE id=?`).run(ts, r.id);
-  // close any intent whose class is now recorded in coverage (covers agent-added intents too)
+  // Close GENERIC class intents (scope='') whose class is now recorded in coverage — covers
+  // agent-added class intents too. Concrete intents (scope<>'': a specific endpoint/object) are
+  // NOT cleared by one class cell: breadth means each must be worked or closed on its own. This is
+  // the fix for the ~50% plateau — one SQLi no longer marks the whole injection class "done".
   for (const c of coverageCells(sessionId))
-    d.query(`UPDATE intents SET status='done', result=?, updated_at=? WHERE session_id=? AND target_id=? AND class=? AND status IN ('open','active')`)
+    d.query(`UPDATE intents SET status='done', result=?, updated_at=? WHERE session_id=? AND target_id=? AND class=? AND scope='' AND status IN ('open','active')`)
       .run(c.outcome, ts, sessionId, c.target_id, c.class);
+  closeEndpointIntentsFromFindings(d, sessionId, ts);
+}
+
+// Breadth credit: auto-close an endpoint-scoped intent once a finding references that endpoint, so
+// the frontier reflects real progress even when the agent forgets to close it by hand. REST paths
+// only (a distinctive "/path" token); GraphQL and short scopes close manually. Best-effort.
+const ENDPOINT_SCOPE = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /;
+function closeEndpointIntentsFromFindings(d: Database, sessionId: string, ts: number): void {
+  try {
+    const scoped = d.query(`SELECT id, scope FROM intents WHERE session_id=? AND status IN ('open','active') AND scope<>''`)
+      .all(sessionId) as { id: string; scope: string }[];
+    const eps = scoped.filter((r) => ENDPOINT_SCOPE.test(r.scope));
+    if (!eps.length) return;
+    const fx = d.query(`SELECT COALESCE(detail,'')||' '||COALESCE(request,'')||' '||COALESCE(response,'')||' '||COALESCE(command,'')||' '||COALESCE(output,'')||' '||COALESCE(reproduce,'')||' '||COALESCE(impact,'') t
+                        FROM findings WHERE session_id=?`).all(sessionId) as { t: string }[];
+    if (!fx.length) return;
+    const hay = fx.map((x) => x.t).join("\n");
+    for (const r of eps) {
+      const path = r.scope.slice(r.scope.indexOf(" ") + 1);
+      const token = path.split(/[{:]/)[0]!; // static prefix before the first id placeholder
+      if (token.length >= 5 && token.includes("/") && hay.includes(token))
+        d.query(`UPDATE intents SET status='done', result='found', updated_at=? WHERE id=?`).run(ts, r.id);
+    }
+  } catch { /* evidence columns absent or query failed — skip auto-close */ }
+}
+
+/** How many concrete (endpoint/object) intents are still open — the breadth the frontier gate
+ *  holds the finish on. Does not sync (callers that care already did, or want the cheap read). */
+export function openScopedIntents(sessionId: string): number {
+  const r = open().query(`SELECT COUNT(*) n FROM intents WHERE session_id=? AND scope<>'' AND status IN ('open','active')`)
+    .get(sessionId) as { n: number };
+  return r?.n ?? 0;
 }
 /** The open frontier, ranked, with each intent's target name resolved. Syncs first so it is live. */
 export function frontier(sessionId: string, limit = 8) {
   syncIntents(sessionId);
   const names = new Map(listTargets(sessionId).map((t) => [t.id, t.name] as const));
-  const rows = open().query(`SELECT id,target_id,class,title,rationale,status,priority,source FROM intents
+  const rows = open().query(`SELECT id,target_id,class,title,rationale,status,priority,source,scope FROM intents
                              WHERE session_id=? AND status IN ('open','active') ORDER BY priority DESC, title ASC LIMIT ?`)
     .all(sessionId, limit) as Omit<IntentRow, "session_id" | "result" | "created_at" | "updated_at">[];
   return rows.map((r) => ({ ...r, targetName: r.target_id === RECON_TARGET ? "recon" : (names.get(r.target_id) || (r.target_id ? r.target_id : "scope")) }));

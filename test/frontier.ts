@@ -32,6 +32,35 @@ ok("keeps a generic cover-the-class intent for every pending class", has(/Cover 
 ok("derives a recon intent anchored to the recon target", derived.some((i) => i.targetId === RECON_TARGET && /^Recon:/.test(i.title)));
 ok("derives a scope-gap intent for an untargeted domain", has(/Enumerate other\.test/));
 ok("every intent carries a rationale", derived.every((i) => i.rationale.length > 0));
+ok("concrete intents carry a scope, generic/recon ones don't",
+  derived.filter((i) => /IDOR\/BOLA on orders#1001/.test(i.title)).every((i) => i.scope.length > 0) &&
+  derived.filter((i) => /^Cover /.test(i.title)).every((i) => i.scope === "") &&
+  derived.filter((i) => /^Recon:/.test(i.title)).every((i) => i.scope === ""));
+
+// endpoint features (ingested from a spec) → one concrete, scoped intent PER ENDPOINT × class
+const epInput: FrontierInput = { targets: [{
+  id: "t3", name: "API", authState: "unauthenticated",
+  pending: ["access_control", "injection", "authn_authz", "ssrf", "business_logic"],
+  features: [
+    { name: "GET /api/products", note: "params: q, category" },
+    { name: "GET /api/health" },
+    { name: "GET /api/orders/{id}", note: "params: id" },
+    { name: "GET /api/internal/fetch", note: "params: url" },
+    { name: "POST /api/admin/delete-user", note: "params: id" },
+    { name: "POST /api/checkout", note: "params: total, coupon" },
+    { name: "GRAPHQL query user", note: "params: id" },
+  ],
+}] };
+const ep = deriveIntents(epInput);
+const ehas = (re: RegExp) => ep.some((i) => re.test(i.title));
+ok("endpoint: injection intent per input-taking endpoint", ehas(/Fuzz every input of GET \/api\/products/) && ehas(/Fuzz every input of POST \/api\/checkout/));
+ok("endpoint: a GET with no params gets no injection intent", !ehas(/Fuzz every input of GET \/api\/health/));
+ok("endpoint: IDOR intent for an id-bearing path", ehas(/IDOR\/BOLA on GET \/api\/orders\/\{id\}/));
+ok("endpoint: SSRF intent for a url-ish endpoint", ehas(/SSRF via GET \/api\/internal\/fetch/));
+ok("endpoint: authz intent for a privileged path", ehas(/authorization on POST \/api\/admin\/delete-user/));
+ok("endpoint: business-logic intent for a checkout flow", ehas(/business flow at POST \/api\/checkout/));
+ok("endpoint: GraphQL field with an id → IDOR + injection", ehas(/IDOR\/BOLA on GRAPHQL query user/) && ehas(/Fuzz every input of GRAPHQL query user/));
+ok("endpoint intents are scoped to the endpoint", ep.filter((i) => /GET \/api\/products/.test(i.title)).every((i) => i.scope === "GET /api/products"));
 
 // ranking: concrete access-control beats a generic misconfig cover
 const ranked = rank(derived);
@@ -67,21 +96,26 @@ ok("frontier resolves target names (Shop app intents + recon)", front.some((r) =
 ok("frontier is ranked (IDOR near the top, above a generic misconfig cover)",
   front.findIndex((r) => /IDOR\/BOLA on orders#1001/.test(r.title)) < front.findIndex((r) => /Misconfig/i.test(r.title)));
 
-// recording coverage on a class closes that class's intents (can't trap)
-const acOpenBefore = store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open").length;
+// recording coverage closes that class's GENERIC intent but NOT its concrete (scoped) leads —
+// breadth: one IDOR found doesn't mark every object done. Can't trap (the generic one clears).
+const acGenBefore = store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open" && i.scope === "").length;
+const acConcBefore = store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open" && i.scope !== "").length;
 store.recordCoverage(sid, { targetId: t1, cls: "access_control", outcome: "clean", evidence: "tested as user A vs B, 40 ids, none leaked" });
 store.syncIntents(sid);
-const acOpenAfter = store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open").length;
-ok("access_control had open intents before coverage", acOpenBefore > 0);
-ok("coverage on a class closes that class's intents", acOpenAfter === 0);
-ok("closed intents are marked done, not deleted", store.listIntents(sid).some((i) => i.class === "access_control" && i.status === "done"));
-ok("other classes' intents stay open", store.listIntents(sid).some((i) => i.class === "injection" && i.status === "open"));
+const acGenAfter = store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open" && i.scope === "").length;
+const acConcAfter = store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open" && i.scope !== "").length;
+ok("access_control had a generic intent before coverage", acGenBefore > 0);
+ok("access_control had concrete (object) leads before coverage", acConcBefore > 0);
+ok("coverage closes the GENERIC class intent", acGenAfter === 0);
+ok("coverage does NOT close concrete scoped leads", acConcAfter === acConcBefore);
+ok("the closed generic intent is marked done, not deleted", store.listIntents(sid).some((i) => i.class === "access_control" && i.status === "done" && i.scope === ""));
+ok("other classes' generic intents stay open", store.listIntents(sid).some((i) => i.class === "injection" && i.status === "open" && i.scope === ""));
 
 // idempotent sync: re-running doesn't duplicate or reopen
 const totalA = store.listIntents(sid).length;
 store.syncIntents(sid); store.syncIntents(sid);
 ok("sync is idempotent (no duplicate intents)", store.listIntents(sid).length === totalA);
-ok("sync doesn't reopen a covered class", store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open").length === 0);
+ok("sync doesn't reopen the covered class's generic intent", store.listIntents(sid).filter((i) => i.class === "access_control" && i.status === "open" && i.scope === "").length === 0);
 
 // agent write-back: add then close
 const newId = store.addIntent(sid, { title: "Test SSTI in the invoice template name", targetId: t1, cls: "injection", rationale: "found a template field" });
@@ -92,10 +126,29 @@ ok("closeIntent closes it", store.closeIntent(sid, newId!, "refuted", "no templa
 ok("closing an already-closed intent returns false", store.closeIntent(sid, newId!, "done") === false);
 ok("a refuted intent is out of the open frontier", !store.frontier(sid, 50).some((r) => r.id === newId));
 
-// covering the whole target empties its frontier
+// covering the whole target clears its GENERIC class intents, but concrete leads (breadth) persist
 for (const c of ["injection", "authn_authz", "ssrf", "business_logic", "misconfig", "known_cve", "route_discovery"])
   store.recordCoverage(sid, { targetId: t1, cls: c, outcome: "clean", evidence: "x" });
-ok("a fully-covered target has no open intents of its own", store.frontier(sid, 50).filter((r) => r.targetName === "Shop").length === 0);
+store.syncIntents(sid);
+ok("a fully-covered target has no open GENERIC intents left",
+  store.listIntents(sid).filter((i) => i.target_id === t1 && i.status === "open" && i.scope === "").length === 0);
+ok("concrete leads survive full class coverage (breadth)", store.openScopedIntents(sid) > 0);
+
+// ---------- endpoint ingestion + auto-close from a finding ----------
+const t2 = store.addTarget(sid, { name: "API", hosts: ["shop.test"], authState: "unauthenticated" });
+store.setAppMap(sid, t2, { features: [{ name: "GET /api/products", note: "params: q" }, { name: "GET /api/orders/{id}", note: "params: id" }] });
+store.syncIntents(sid);
+const apiOpen = store.listIntents(sid).filter((i) => i.target_id === t2 && i.status === "open");
+ok("endpoint features yield scoped per-endpoint intents", apiOpen.some((i) => i.scope === "GET /api/products") && apiOpen.some((i) => /IDOR\/BOLA on GET \/api\/orders\/\{id\}/.test(i.title)));
+const scopedBefore = store.openScopedIntents(sid);
+// a finding whose evidence references /api/products auto-closes that endpoint's intents on next sync
+store.recordFinding({ sessionId: sid, severity: "high", detail: "Reflected XSS in GET /api/products via the q parameter", command: "curl 'http://shop.test/api/products?q=<x>'", output: "reflected" });
+store.syncIntents(sid);
+const productsOpen = store.listIntents(sid).filter((i) => i.scope === "GET /api/products" && i.status === "open").length;
+ok("a finding on an endpoint auto-closes its scoped intents", productsOpen === 0);
+ok("auto-close marks the intent found", store.listIntents(sid).some((i) => i.scope === "GET /api/products" && i.status === "done" && i.result === "found"));
+ok("an unrelated endpoint's intents stay open", store.listIntents(sid).some((i) => i.scope === "GET /api/orders/{id}" && i.status === "open"));
+ok("openScopedIntents dropped after the auto-close", store.openScopedIntents(sid) < scopedBefore);
 
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

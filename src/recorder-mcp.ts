@@ -21,6 +21,7 @@ import {
   derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, type Phase,
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
+import { ingest } from "./spec.ts";
 
 // How an app's auth posture reads on the board, and in the credentials-gap callout.
 const AUTH_LABEL: Record<string, string> = {
@@ -356,6 +357,60 @@ server.registerTool("app_map", {
   const f = t?.features.length ?? 0, o = t?.objects.length ?? 0, r = t?.roles.length ?? 0;
   const hint = o === 0 ? " No object ids yet — find real ids (from the UI, API responses, or JS) so you can actually test access control." : "";
   return ok(`mapped "${t?.name ?? target}" <${AUTH_LABEL[t?.authState ?? "unknown"]}> — ${f} feature(s), ${o} object type(s), ${r} role(s).${hint}`);
+});
+
+// Strip HTTP response headers to the JSON body, then parse. Accepts a bare JSON string too.
+function bodyOf(resp: string): string {
+  const t = (resp ?? "").trim();
+  if (/^HTTP\//.test(t)) { const i = t.indexOf("\r\n\r\n"); if (i >= 0) return t.slice(i + 4); const j = t.indexOf("\n\n"); if (j >= 0) return t.slice(j + 2); }
+  return t;
+}
+function extractJson(s: string): unknown {
+  try { return JSON.parse(s.trim()); } catch { /* fall through: slice to the first {/[ … last }/] */ }
+  const t = s.trim();
+  const start = Math.min(...[t.indexOf("{"), t.indexOf("[")].filter((i) => i >= 0));
+  const end = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
+  if (Number.isFinite(start) && end > start) return JSON.parse(t.slice(start, end + 1));
+  throw new Error("not JSON");
+}
+
+server.registerTool("ingest_spec", {
+  title: "Ingest an API spec (OpenAPI/Swagger or GraphQL) into the app map",
+  description: "Turn an API description you already have into the app map, so EVERY endpoint becomes a concrete, tracked " +
+    "intent in operator_next — one per operation × class — instead of you having to remember them. Give the target id, the " +
+    "kind, and EITHER the raw spec JSON in `doc` OR a `url` to fetch in scope. Use it the moment you find an OpenAPI/Swagger " +
+    "document (e.g. /api/docs, /openapi.json, /swagger.json, /v2/api-docs) or run a GraphQL __schema introspection query: a " +
+    "spec names endpoints and parameters that are NOT linked from the UI, and this is how you reach ALL of them instead of the " +
+    "handful you'd test by hand. The per-endpoint intents it creates stay open until you test and close each one.",
+  inputSchema: {
+    target: z.string().describe("The target id from operator_target_add"),
+    kind: z.enum(["openapi", "graphql"]).describe("openapi = OpenAPI/Swagger JSON; graphql = a GraphQL __schema introspection result"),
+    doc: z.string().optional().describe("The raw spec JSON (the OpenAPI/Swagger document, or the GraphQL introspection result). Paste the JSON body."),
+    url: z.string().optional().describe("Instead of doc: a URL operator fetches in scope and parses, e.g. http://host/openapi.json"),
+  },
+}, async ({ target, kind, doc, url }) => {
+  if (!store.getTarget(SESSION!, target))
+    return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  let text = (doc ?? "").trim();
+  if (!text && url) {
+    if (!inScope(url, scopeNow())) return refuse(`${url} is out of scope; nothing was fetched. Check operator_scope_get.`);
+    try { const x = await sendHttp({ url, method: "GET", timeoutMs: 20000 }); text = bodyOf(x.response); }
+    catch (e) { return refuse(`couldn't fetch ${url}: ${String((e as { message?: string })?.message ?? e)}`); }
+  }
+  if (!text) return refuse(`give me the spec: pass doc (the JSON) or url (to fetch it in scope).`);
+  let parsed: unknown;
+  try { parsed = extractJson(text); }
+  catch { return refuse(`couldn't parse that as JSON — paste the raw ${kind} document, or check the url returns JSON.`); }
+  const map = ingest(kind, parsed);
+  if (!map.endpoints.length)
+    return refuse(`no endpoints found in that ${kind} document — is it the right spec? (openapi expects a .paths object; graphql expects a __schema introspection result with its query/mutation types).`);
+  store.setAppMap(SESSION!, target, { features: map.features, objects: map.objects });
+  store.logEvent(SESSION!, "spec.ingest", { target, kind, endpoints: map.endpoints.length, objects: map.objects.length }, "ingest_spec");
+  store.syncIntents(SESSION!);
+  const open = store.openScopedIntents(SESSION!);
+  return ok(`ingested ${map.endpoints.length} endpoint(s) and ${map.objects.length} IDOR object(s) from the ${kind} spec into "${target}". ` +
+    `operator_next now holds a concrete intent per endpoint — ${open} open lead(s). Work the top ones and close each with ` +
+    `operator_intent close as you finish it; the run won't call itself done while per-endpoint leads are still open.`);
 });
 
 server.registerTool("browser_map", {

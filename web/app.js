@@ -1498,6 +1498,7 @@ function describe(e) {
   if (t === "app.map") return ["sub", `Mapped app · <b>${num(p.features || 0)}</b> feature(s), <b>${num(p.objects || 0)}</b> object type(s)${p.roles ? `, ${num(p.roles)} role(s)` : ""}${p.auth_state ? ` <span class="muted">· ${esc(p.auth_state)}</span>` : ""}`];
   if (t === "intent.add") return ["sub", `Frontier · added intent <b>${esc(short(p.title || "", 140))}</b>`];
   if (t === "intent.close") return ["ok", `Frontier · intent ${p.result === "refuted" ? "refuted" : "done"}`];
+  if (t === "spec.ingest") return ["tool", `Ingested ${esc(p.kind || "")} spec · <b>${num(p.endpoints || 0)}</b> endpoint(s), ${num(p.objects || 0)} IDOR object(s) → frontier`];
   if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
@@ -1524,6 +1525,7 @@ function describe(e) {
   if (t === "guard.coverage" && p.kind === "credentials") return ["warn", `<b>Said DONE with apps only tested unauthenticated</b> — sent it back to exhaust the pre-auth surface and record what credentials it needs`];
   if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
+  if (t === "guard.frontier") return ["warn", `<b>Said DONE with ${num(p.open || 0)} concrete ${p.open === 1 ? "lead" : "leads"} still open</b> — sent it back to work the per-endpoint frontier before finishing`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];
   if (t === "guard.question") return ["warn", `<b>Asked a question</b>${p.title ? ` “${esc(short(p.title, 200))}”` : ""} — nobody answers during a run; told to decide and carry on`];
   if (t === "guard.quiet") return p.jobs?.length

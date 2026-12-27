@@ -59,6 +59,11 @@ ok("one agent per host, fan out on multiple targets", b.includes("ONE AGENT PER 
 const child = childBrief(scope);
 ok("worker is told to pull its slice's frontier", child.includes("operator_next"));
 
+// spec→map ingestion: the fact-grained surface (0.5.2)
+ok("tells the agent to ingest API specs", b.includes("operator_ingest_spec"));
+ok("names where specs live (OpenAPI/Swagger/GraphQL)", /OpenAPI|Swagger/.test(b) && b.includes("GraphQL"));
+ok("explains concrete intents persist until closed", b.includes("stays open until you close it") || b.includes("concrete intent on a"));
+
 // --- wildcard scope: discovery → applications → cluster/batch, ports welcome ---
 const wild = briefing({ goal_text: "g", title: "t" } as any, [{ kind: "wildcard", value: "*.example.com" }]);
 ok("port scanning is welcome", wild.includes("port-scan") && wild.includes("sit on any port"));
