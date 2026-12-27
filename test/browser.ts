@@ -50,6 +50,8 @@ if (res.ok === false && /playwright not available|could not launch chromium/i.te
   ok("detected the stored token", !!res.auth?.tokenStored);
   ok("wrote screenshot files", (res.pages || []).filter((p: any) => p.shot).length >= 2 && readdirSync(shots).some((f) => f.endsWith(".png")));
   ok("stayed same-origin (no external pages)", (res.pages || []).every((p: any) => (p.url || "").includes(`localhost:${port}`)));
+  ok("captured rendered page text (model can read the app)", (res.pages || []).some((p: any) => /home|account/i.test(p.text || "")));
+  ok("captured section headings", (res.pages || []).some((p: any) => (p.headings || []).some((h: string) => /home|account/i.test(h))));
 }
 
 rmSync(dir, { recursive: true, force: true });

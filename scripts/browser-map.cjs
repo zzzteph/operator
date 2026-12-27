@@ -121,7 +121,9 @@ function objFromUrl(u) {
     const shot = path.join(OUT_DIR, `shot-${pages.length + 1}.png`);
     try { await page.screenshot({ path: shot, fullPage: false }); } catch { /* keep going without a shot */ }
 
-    // forms (login detection) + same-origin links + token-in-storage
+    // forms (login detection) + same-origin links + token-in-storage + the
+    // rendered text/structure, so the (text-only) model can actually READ the
+    // page a browser painted instead of staring at an empty JS shell.
     const scraped = await page.evaluate(() => {
       const forms = [...document.querySelectorAll("form")].slice(0, 10).map((f) => ({
         action: f.getAttribute("action") || "",
@@ -131,8 +133,15 @@ function objFromUrl(u) {
       const links = [...document.querySelectorAll("a[href]")].map((a) => a.href).slice(0, 200);
       let tokenStored = false;
       try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i) || ""; if (/token|jwt|auth|session|access/i.test(k)) tokenStored = true; } } catch { /* ignore */ }
-      return { forms, links, tokenStored };
-    }).catch(() => ({ forms: [], links: [], tokenStored: false }));
+      // what the human sees: visible body text, section headings, and the labels
+      // on buttons/menu items (the clickable surface a crawler of <a> misses).
+      const clean = (s) => (s || "").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+      const text = clean(document.body ? document.body.innerText : "").slice(0, 1500);
+      const headings = [...document.querySelectorAll("h1,h2,h3")].map((h) => clean(h.innerText)).filter(Boolean).slice(0, 25);
+      const controls = [...document.querySelectorAll("button,[role=button],nav a,[type=submit]")]
+        .map((b) => clean(b.innerText || b.getAttribute("value") || b.getAttribute("aria-label"))).filter(Boolean).slice(0, 40);
+      return { forms, links, tokenStored, text, headings, controls };
+    }).catch(() => ({ forms: [], links: [], tokenStored: false, text: "", headings: [], controls: [] }));
 
     if (scraped.tokenStored) auth.tokenStored = true;
     for (const f of scraped.forms) {
@@ -143,7 +152,8 @@ function objFromUrl(u) {
       const n = norm(l);
       if (n && sameOrigin(n)) { links.add(n); if (!visited.has(n) && queue.length + pages.length < MAX_PAGES) queue.push(n); }
     }
-    pages.push({ url: finalUrl, title, status, shot: fs.existsSync(shot) ? shot : null });
+    pages.push({ url: finalUrl, title, status, shot: fs.existsSync(shot) ? shot : null,
+                 text: scraped.text || "", headings: scraped.headings || [], controls: scraped.controls || [] });
     await page.close();
   }
 

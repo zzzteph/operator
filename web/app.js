@@ -2044,6 +2044,8 @@ async function renderActivity(b) {
     <div class="toolbar">
       <span class="muted">The full transcript (tool input and output, reasoning, usage) is kept in the session log.</span>
       <span class="grow"></span>
+      <a class="btn btn-sm" href="/api/sessions/${esc(encodeURIComponent(cur.id))}/report.md">${I.download} Report (.md)</a>
+      <a class="btn btn-sm" href="/api/sessions/${esc(encodeURIComponent(cur.id))}/findings.sarif">${I.download} SARIF</a>
       <a class="btn btn-sm" href="/api/sessions/${esc(encodeURIComponent(cur.id))}/log.jsonl">${I.download} Log (.jsonl)</a>
       <a class="btn btn-sm" href="/api/sessions/${esc(encodeURIComponent(cur.id))}/export.json">${I.download} Export (.json)</a>
     </div>

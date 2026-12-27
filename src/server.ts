@@ -15,6 +15,7 @@ import * as bb from "./bugbounty.ts";
 import { listModels, verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
 import { validateSkill, type Skill } from "./skills.ts";
+import * as exportArtifacts from "./export.ts";
 
 const DIR = new URL("../web/", import.meta.url).pathname;
 store.open();
@@ -356,6 +357,26 @@ const server = Bun.serve({
         return new Response(JSON.stringify(store.exportAll(xm[1]!), null, 2), {
           headers: { "content-type": "application/json",
                      "content-disposition": `attachment; filename="${xm[1]}.json"` },
+        });
+      }
+      const sfm = p.match(/^\/api\/sessions\/([^/]+)\/findings\.sarif$/);
+      if (sfm && req.method === "GET") {
+        const s = store.getSession(sfm[1]!);
+        if (!s) return bad("no such session", 404);
+        const sarif = exportArtifacts.toSarif(s as any, store.boardOf(sfm[1]!).findings as any);
+        return new Response(JSON.stringify(sarif, null, 2), {
+          headers: { "content-type": "application/json",
+                     "content-disposition": `attachment; filename="${sfm[1]}.sarif"` },
+        });
+      }
+      const rpm = p.match(/^\/api\/sessions\/([^/]+)\/report\.md$/);
+      if (rpm && req.method === "GET") {
+        const s = store.getSession(rpm[1]!);
+        if (!s) return bad("no such session", 404);
+        const md = exportArtifacts.toReport(s as any, store.boardOf(rpm[1]!).findings as any);
+        return new Response(md, {
+          headers: { "content-type": "text/markdown; charset=utf-8",
+                     "content-disposition": `attachment; filename="${rpm[1]}.md"` },
         });
       }
 

@@ -409,9 +409,18 @@ server.registerTool("browser_map", {
   const apiLines = (res.api ?? []).slice(0, 15).map((x: any) => `  ${x.method} ${x.url}${x.status != null ? ` [${x.status}]` : ""}`).join("\n");
   const objs = (res.objects ?? []).map((o: any) => `${o.type}#${o.id}`).join(", ");
   const authLine = a.loginForm ? "a login form is present" : a.tokenStored ? "a token is stored (looks authenticated)" : a.saw401 ? "saw 401/403 (walled)" : "no login seen (public)";
+  // What the browser actually rendered — so a text-only model READS the app
+  // (headings, visible copy, button labels) instead of guessing from an empty shell.
+  const pageDigest = (res.pages ?? []).filter((p: any) => p.text || p.headings?.length || p.controls?.length).slice(0, 4).map((p: any) => {
+    const head = (p.headings ?? []).slice(0, 6).join(" · ");
+    const ctrls = (p.controls ?? []).slice(0, 8).join(", ");
+    const body = (p.text ?? "").replace(/\s+/g, " ").slice(0, 320);
+    return `  • ${p.title || p.url}${head ? ` — ${head}` : ""}${ctrls ? `\n    controls: ${ctrls}` : ""}${body ? `\n    ${body}` : ""}`;
+  }).join("\n");
   const lines = [
     `Explored ${res.pages?.length ?? 0} page(s) of ${url}; attached ${shots} screenshot(s); recorded ${nAssets} asset(s).`,
     `Auth: ${authLine}.${res.consoleErrors?.length ? ` ${res.consoleErrors.length} console error(s).` : ""}`,
+    pageDigest ? `What the pages render (read this — it is the app's real surface):\n${pageDigest}` : "",
     apiLines ? `API calls the app fires (test these with operator_http_request):\n${apiLines}` : "No XHR/fetch seen — crawl more pages or trigger the app's actions.",
     objs ? `Object ids for IDOR/BOLA: ${objs}` : "",
     res.forms?.length ? `${res.forms.length} form(s) found — test their inputs.` : "",
