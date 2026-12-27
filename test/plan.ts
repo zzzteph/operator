@@ -4,7 +4,8 @@
 import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
-  baseDomain, scopeDomainsOf, scopeGapOf, type PlanState,
+  baseDomain, scopeDomainsOf, scopeGapOf,
+  isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, type PlanState,
 } from "../src/plan";
 import * as store from "../src/store";
 
@@ -137,6 +138,52 @@ ok("store: all app classes covered → correlation", v.phase === "correlation" &
 const before = store.coverageCells(sid).length;
 store.recordCoverage(sid, { targetId: tid, cls: "injection", outcome: "clean", evidence: "re-tested" });
 ok("store: re-recording a class upserts (no duplicate)", store.coverageCells(sid).length === before);
+
+// ---- application model: auth state, functionality map, blocked outcome, creds gate ----
+ok("auth-sensitive classes are the login-gated ones", isAuthSensitiveClass("access_control") && isAuthSensitiveClass("authn_authz") && isAuthSensitiveClass("business_logic") && !isAuthSensitiveClass("misconfig"));
+ok("auth-wall evidence: 401 is a wall", looksLikeAuthWall("all endpoints return 401 before resolver"));
+ok("auth-wall evidence: 403 forbidden is a wall", looksLikeAuthWall("403 Forbidden without a session"));
+ok("auth-wall evidence: 'requires login' is a wall", looksLikeAuthWall("the deals API requires login"));
+ok("auth-wall evidence: a real test is not a wall", !looksLikeAuthWall("fuzzed 40 ids as user A, none leaked user B's data"));
+ok("auth-wall evidence: a 200 result is not a wall", !looksLikeAuthWall("got HTTP 200, reflected param, no XSS"));
+
+// credsGapOf: an app is a creds gap when auth-walled, or an auth-sensitive class is blocked
+ok("credsGap: auth_wall app is a gap", JSON.stringify(credsGapOf([{ name: "portal", authState: "auth_wall" }])) === JSON.stringify(["portal"]));
+ok("credsGap: blocked auth-sensitive cell is a gap", JSON.stringify(credsGapOf([{ name: "api", cells: [{ class: "access_control", outcome: "blocked" }] }])) === JSON.stringify(["api"]));
+ok("credsGap: blocked on a non-sensitive class is NOT a gap", credsGapOf([{ name: "x", cells: [{ class: "misconfig", outcome: "blocked" }] }]).length === 0);
+ok("credsGap: credentialed/clean app is not a gap", credsGapOf([{ name: "ok", authState: "credentialed", cells: [{ class: "access_control", outcome: "clean" }] }]).length === 0);
+
+// the credentials gate fires once, before correlation, then yields
+const gCreds = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["portal", "api"],
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] });
+ok("gate(credentials): blocked with kind credentials", gCreds.blocked && gCreds.kind === "credentials");
+ok("gate(credentials): names the walled apps + the tool", gCreds.message!.includes("portal") && gCreds.message!.includes("api") && gCreds.message!.includes("operator_need_credentials"));
+ok("gate(credentials): fires before correlation", !/correlation pass/i.test(gCreds.message!));
+const gCredsDone = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["portal"],
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [] }] }, { credsNudged: true });
+ok("gate(credentials, after nudge): proceeds to correlation", gCredsDone.kind === "correlation");
+ok("gate(no creds gap): skips straight to correlation", coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [] }] }).kind === "correlation");
+
+// store round-trip for the application model
+const aid = store.addTarget(sid, { name: "billing app", kind: "app", hosts: ["billing.example.com"], tech: "Rails", authState: "unauthenticated" });
+ok("store: target records its auth state", store.planView(sid).targets.find((t) => t.id === aid)?.authState === "unauthenticated");
+store.setAppMap(sid, aid, { features: [{ name: "invoice export", note: "GET /invoices/:id.pdf" }], objects: [{ type: "invoiceId", id: "10432" }], roles: ["admin", "member"], authState: "credentialed" });
+store.setAppMap(sid, aid, { features: [{ name: "user invite" }], roles: ["member"] }); // merges, dedupes
+let av = store.planView(sid).targets.find((t) => t.id === aid)!;
+ok("store: app features merged + deduped", av.features.length === 2 && av.features.some((f: any) => f.name === "invoice export") && av.features.some((f: any) => f.name === "user invite"));
+ok("store: app objects recorded for IDOR/BOLA", av.objects.length === 1 && (av.objects[0] as any).type === "invoiceId");
+ok("store: roles merged + deduped", av.roles.length === 2 && av.roles.includes("admin") && av.roles.includes("member"));
+ok("store: auth state advanced to credentialed", av.authState === "credentialed");
+ok("store: setAppMap on an unknown target returns false", store.setAppMap(sid, "tgt_nope", { roles: ["x"] }) === false);
+
+// a blocked cell counts as covered (no trap) but raises a creds gap
+const wid = store.addTarget(sid, { name: "partner API", kind: "app", hosts: ["api.example.com"] });
+for (const k of APP_KEYS) store.recordCoverage(sid, { targetId: wid, cls: k, outcome: k === "access_control" ? "blocked" : "clean", evidence: "e" });
+store.setTargetAuthState(sid, wid, "auth_wall");
+v = store.planView(sid);
+const wv = v.targets.find((t) => t.id === wid)!;
+ok("store: blocked cell still counts as covered (no trap)", wv.pending.length === 0 && wv.blocked.includes("access_control"));
+ok("store: planView surfaces the creds gap", v.credsGap.includes("partner API") && v.state.credsGap!.includes("partner API"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

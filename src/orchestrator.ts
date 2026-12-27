@@ -469,6 +469,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let ended = false;
   let finishBlocks = 0;      // times the finish-gate has pushed a DONE back for untested hypotheses
   let correlationNudged = false; // the coverage gate has pushed once toward the correlation pass
+  let credsNudged = false;       // the coverage gate has pushed once to surface the auth-wall creds gap
   let covStall = 0, lastCovSig = ""; // consecutive DONEs with no new coverage → eventually let it end
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const n = (x: unknown) => Number(x) || 0;
@@ -484,13 +485,14 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       let view: ReturnType<typeof store.planView> | undefined;
       try { view = store.planView(id); } catch {}
       if (view) {
-        const dec = plan.coverageGate(view.state, { correlationNudged, hints: plan.correlationHints(view.targets) });
+        const dec = plan.coverageGate(view.state, { correlationNudged, credsNudged, hints: plan.correlationHints(view.targets) });
         if (dec.blocked) {
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",") + `|${(view.state.scopeGap ?? []).length}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;
+            if (dec.kind === "credentials") credsNudged = true;
             waiting = false; clearTimeout(wakeTimer);
             store.logEvent(id, "guard.coverage", { phase: dec.phase, kind: dec.kind, focus: dec.focus, targets: view.state.targets.length, gap: (view.state.scopeGap ?? []).length });
             // Proactive skill match: the cheap model won't reliably think to ask, so when the target it's

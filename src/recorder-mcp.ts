@@ -16,8 +16,13 @@ import { SCOPE_RULES, inScope, scopeKindLabel, type ScopeEntry } from "./scope.t
 import { fmtBytes, sendHttp } from "./http-evidence.ts";
 import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
-  derivePhase, isDiscoveryClass, discoveryEvidenceOk, type Phase,
+  derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, type Phase,
 } from "./plan.ts";
+
+// How an app's auth posture reads on the board, and in the credentials-gap callout.
+const AUTH_LABEL: Record<string, string> = {
+  unknown: "auth?", unauthenticated: "no-auth", credentialed: "logged-in", auth_wall: "AUTH-WALLED",
+};
 
 const SESSION = process.env.OPERATOR_SESSION;
 if (!SESSION) { console.error("recorder-mcp: OPERATOR_SESSION not set"); process.exit(1); }
@@ -244,18 +249,22 @@ function renderBoard(): string {
   if (!v.targets.length) {
     tgts = "  (none registered yet — use operator_target_add)";
   } else {
+    const glyph = (o?: string) => o === "found" ? "[!]" : o === "na" ? "[-]" : o === "blocked" ? "[~]" : o === "clean" ? "[x]" : "[ ]";
+    const appLine = (t: typeof v.targets[number]) => {
+      const feats = (t.features ?? []).length ? `\n    features: ${t.features.slice(0, 6).map((f: any) => f.name).join(", ")}${t.features.length > 6 ? `, +${t.features.length - 6}` : ""}` : "";
+      const objs = (t.objects ?? []).length ? `\n    objects (test for IDOR/BOLA): ${t.objects.slice(0, 6).map((o: any) => o.type + (o.id ? `=${o.id}` : "")).join(", ")}` : "";
+      return { feats, objs, auth: AUTH_LABEL[t.authState ?? "unknown"] ?? "auth?" };
+    };
     const openLines = open.slice(0, 30).map((t) => {
-      const cells = APP_CLASSES.map((c) => {
-        const cell = t.cells.find((x) => x.class === c.key);
-        return `${cell ? (cell.outcome === "found" ? "[!]" : cell.outcome === "na" ? "[-]" : "[x]") : "[ ]"}${c.key}`;
-      }).join(" ");
+      const cells = APP_CLASSES.map((c) => `${glyph(t.cells.find((x) => x.class === c.key)?.outcome)}${c.key}`).join(" ");
       const sk = store.matchedSkills(`${t.tech ?? ""} ${t.note ?? ""}`);
       const skLine = sk.length ? `\n    skills: ${sk.map((s) => s.id).join(", ")} — load with operator_skill and work before marking clean` : "";
-      return `  • ${t.name} (${t.id})${t.tech ? ` — ${clip(t.tech, 50)}` : ""}  [${t.covered.length}/${APP_CLASSES.length}]\n    ${cells}${skLine}${t.note ? `\n    note: ${clip(t.note.replace(/\n/g, " / "), 180)}` : ""}`;
+      const a = appLine(t);
+      return `  • ${t.name} (${t.id}) <${a.auth}>${t.tech ? ` — ${clip(t.tech, 50)}` : ""}  [${t.covered.length}/${APP_CLASSES.length}]\n    ${cells}${a.feats}${a.objs}${skLine}${t.note ? `\n    note: ${clip(t.note.replace(/\n/g, " / "), 180)}` : ""}`;
     });
     if (open.length > 30) openLines.push(`  …and ${open.length - 30} more targets with open checks`);
     const doneLines = done.slice(0, 40).map((t) =>
-      `  ✓ ${t.name} (${t.id}) [${APP_CLASSES.length}/${APP_CLASSES.length}]${t.note ? ` — ${clip(t.note.replace(/\n/g, " / "), 120)}` : ""}`);
+      `  ✓ ${t.name} (${t.id}) <${AUTH_LABEL[t.authState ?? "unknown"] ?? "auth?"}>${t.blocked?.length ? ` [~${t.blocked.length} need creds]` : ""} [${APP_CLASSES.length}/${APP_CLASSES.length}]${t.note ? ` — ${clip(t.note.replace(/\n/g, " / "), 120)}` : ""}`);
     if (done.length > 40) doneLines.push(`  …and ${done.length - 40} more fully-covered targets`);
     tgts = [...openLines, ...doneLines].join("\n") || "  (none)";
   }
@@ -265,15 +274,21 @@ function renderBoard(): string {
     ? `SCOPE BREADTH: ${domains.length - gap.length}/${domains.length} in-scope domains have a target` +
       (gap.length ? ` — untouched: ${gap.slice(0, 10).join(", ")}${gap.length > 10 ? `, +${gap.length - 10} more` : ""}` : " — all reached")
     : "";
+  const credsGap = v.credsGap ?? [];
+  const credsLine = credsGap.length
+    ? `CREDENTIALS NEEDED: ${credsGap.length} app(s) are behind a login you never got past (${credsGap.slice(0, 8).join(", ")}${credsGap.length > 8 ? `, +${credsGap.length - 8}` : ""}). ` +
+      `Their real surface is UNTESTED. Exhaust the pre-auth surface, then operator_need_credentials(target, reason).`
+    : "";
   return [
     `PHASE: ${phase}  (open targets: ${open.length}, covered: ${done.length})`,
     PHASE_BLURB[phase],
     ...(scopeLine ? [scopeLine] : []),
+    ...(credsLine ? [credsLine] : []),
     ``,
     `RECON CHECKLIST (target "${RECON_TARGET}") — [x] done, [ ] pending:`,
     rc,
     ``,
-    `TARGETS — per-app checklist, [x] clean · [!] finding · [-] n/a · [ ] pending:`,
+    `TARGETS — <auth state>, per-app checklist: [x] clean · [!] finding · [~] blocked/needs-creds · [-] n/a · [ ] pending:`,
     tgts,
   ].join("\n");
 }
@@ -297,15 +312,66 @@ server.registerTool("target_add", {
     hosts: z.array(z.string()).optional().describe("The hosts/urls this target covers"),
     tech: z.string().optional().describe("Stack/fingerprint, e.g. \"Django + nginx, PostgreSQL\""),
     note: z.string().optional().describe("What you already know about it (seeds the correlation pass)"),
+    auth_state: z.enum(["unknown", "unauthenticated", "credentialed", "auth_wall"]).optional()
+      .describe("Can you get in? unauthenticated = app is fully public; credentialed = you have a session; auth_wall = core is behind a login you lack creds for. Refine it later with operator_app_map."),
   },
-}, async ({ name, kind, hosts, tech, note }) => {
-  const id = store.addTarget(SESSION!, { name, kind, hosts, tech, note });
-  store.logEvent(SESSION!, "target.add", { id, name, kind: kind ?? "app" }, "target_add");
+}, async ({ name, kind, hosts, tech, note, auth_state }) => {
+  const id = store.addTarget(SESSION!, { name, kind, hosts, tech, note, authState: auth_state });
+  store.logEvent(SESSION!, "target.add", { id, name, kind: kind ?? "app", auth_state: auth_state ?? "unknown" }, "target_add");
   const matched = store.matchedSkills(`${tech ?? ""} ${note ?? ""}`);
   const skillLine = matched.length
     ? ` This target matches ${matched.length === 1 ? "a skill" : "skills"}: ${matched.map((s) => s.id).join(", ")} — load ${matched.length === 1 ? "it" : "each"} with operator_skill("${matched[0]!.id}") and follow it before marking its classes clean.`
     : "";
-  return ok(`target ${id} — "${name}". Cover these on it with operator_coverage_record: ${APP_KEYS.join(", ")}.${skillLine}`);
+  return ok(`target ${id} — "${name}". Now MAP the app with operator_app_map (its features, roles, and object types/ids to test for IDOR/BOLA), then cover each class with operator_coverage_record: ${APP_KEYS.join(", ")}.${skillLine}`);
+});
+
+server.registerTool("app_map", {
+  title: "Map an application's functionality",
+  description: "Build the application model for a target: what it DOES, not just which hosts it has. Record the " +
+    "features/workflows you find, the roles that exist, the object types and sample ids worth testing for " +
+    "IDOR/BOLA (deal ids, user ids, report ids…), and your auth state. This is how you stop treating an app as a " +
+    "host to curl and start treating it as an app to exercise. Call it repeatedly as you learn more — arrays merge. " +
+    "A real access-control / business-logic test needs this map first; coverage on those classes is weak without it.",
+  inputSchema: {
+    target: z.string().describe("The target id from operator_target_add"),
+    features: z.array(z.object({ name: z.string(), note: z.string().optional() })).optional()
+      .describe("Features/workflows you found, e.g. {name:\"invoice export\", note:\"GET /invoices/:id.pdf\"}"),
+    objects: z.array(z.object({ type: z.string(), id: z.string().optional(), note: z.string().optional() })).optional()
+      .describe("Object types + a real sample id to pivot on for IDOR/BOLA, e.g. {type:\"invoiceId\", id:\"10432\"}"),
+    roles: z.array(z.string()).optional().describe("Roles the app has, e.g. [\"admin\",\"member\",\"guest\"]"),
+    auth_state: z.enum(["unknown", "unauthenticated", "credentialed", "auth_wall"]).optional()
+      .describe("Update your auth posture for this app"),
+  },
+}, async ({ target, features, objects, roles, auth_state }) => {
+  if (!store.getTarget(SESSION!, target))
+    return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  store.setAppMap(SESSION!, target, { features, objects, roles, authState: auth_state });
+  store.logEvent(SESSION!, "app.map", { target, features: features?.length ?? 0, objects: objects?.length ?? 0, roles: roles?.length ?? 0, auth_state }, "app_map");
+  const t = store.planView(SESSION!).targets.find((x) => x.id === target);
+  const f = t?.features.length ?? 0, o = t?.objects.length ?? 0, r = t?.roles.length ?? 0;
+  const hint = o === 0 ? " No object ids yet — find real ids (from the UI, API responses, or JS) so you can actually test access control." : "";
+  return ok(`mapped "${t?.name ?? target}" <${AUTH_LABEL[t?.authState ?? "unknown"]}> — ${f} feature(s), ${o} object type(s), ${r} role(s).${hint}`);
+});
+
+server.registerTool("need_credentials", {
+  title: "Flag an app as needing credentials",
+  description: "Call this when an application's real functionality is behind a login you have no credentials for, " +
+    "AFTER you have exhausted the unauthenticated surface (registration, password-reset, invite and OAuth/SSO flows, " +
+    "source maps, API docs/introspection, any object reachable without a session). It marks the app auth-walled and " +
+    "surfaces to the operator exactly what to provision — far more useful than silently marking the auth-gated classes " +
+    "clean. A 401/403 is \"I couldn't get in\", not \"no bug\": record it here, not as a clean coverage cell.",
+  inputSchema: {
+    target: z.string().describe("The target id that needs credentials"),
+    reason: z.string().describe("What's behind the wall and what creds/roles would unlock it, e.g. \"deals + provisioning are member-only; need a partner account, ideally two for BOLA\""),
+  },
+}, async ({ target, reason }) => {
+  const t = store.getTarget(SESSION!, target);
+  if (!t) return refuse(`unknown target "${target}". Register it with operator_target_add first.`);
+  store.setTargetAuthState(SESSION!, target, "auth_wall");
+  if (reason?.trim()) store.appendTargetNote(SESSION!, target, `[needs-credentials] ${reason.trim()}`);
+  store.logEvent(SESSION!, "creds.needed", { target, name: t.name, reason: (reason ?? "").slice(0, 300) }, "need_credentials");
+  return ok(`recorded — "${t.name}" is flagged AUTH-WALLED and surfaced to the operator as needing credentials. ` +
+    `You can still record its auth-gated classes as 'blocked' (with the wall as evidence). Keep testing anything reachable without a session.`);
 });
 
 server.registerTool("skill", {
@@ -343,13 +409,14 @@ server.registerTool("coverage_record", {
   description: "Record that you examined one risk class on a target — INCLUDING when you found nothing, so an " +
     "absent finding is never read as untested. outcome: 'clean' (tested, no issue — give evidence: an " +
     "operator_http_request exchange id or the command you ran), 'found' (issue — record the finding too and " +
-    "reference it), or 'na' (not applicable — say why in note). Use target \"" + RECON_TARGET + "\" with a recon " +
-    "class during recon, or a target id with an app class during testing.",
+    "reference it), 'blocked' (the class is behind a login you have no credentials for — a 401/403 wall is NOT " +
+    "clean; it means untested), or 'na' (not applicable — say why in note). Use target \"" + RECON_TARGET + "\" with " +
+    "a recon class during recon, or a target id with an app class during testing.",
   inputSchema: {
     target: z.string().describe(`A target id, or "${RECON_TARGET}" for the global recon checklist`),
     class: z.string().describe(`Recon: ${RECON_KEYS.join("|")}. App: ${APP_KEYS.join("|")}`),
-    outcome: z.enum(["clean", "found", "na"]),
-    evidence: z.string().optional().describe("For clean/found: an exchange id, finding id, or the exact command+result that backs it"),
+    outcome: z.enum(["clean", "found", "blocked", "na"]),
+    evidence: z.string().optional().describe("For clean/found/blocked: an exchange id, finding id, or the exact command+result (for blocked, the wall you hit)"),
     note: z.string().optional().describe("For na: why it doesn't apply. Otherwise a short line of what you learned (kept for correlation)"),
   },
 }, async ({ target, class: cls, outcome, evidence, note }) => {
@@ -359,19 +426,27 @@ server.registerTool("coverage_record", {
     return refuse(`unknown target "${target}". Register it with operator_target_add first, or use "${RECON_TARGET}" for recon. See operator_plan_get.`);
   if (!allowed.includes(cls))
     return refuse(`"${cls}" is not a ${recon ? "recon" : "per-app"} class. Use one of: ${allowed.join(", ")}.`);
-  if (outcome === "clean" && !evidence?.trim())
-    return refuse(`a clean result needs evidence — cite the operator_http_request exchange id (or exact command and output) that shows you actually tested ${cls}. Otherwise record it as 'na' with a reason.`);
+  if (outcome === "blocked" && recon)
+    return refuse(`'blocked' is for an app class behind a login, not for recon. Use 'clean' or 'na' on recon classes.`);
+  if ((outcome === "clean" || outcome === "blocked") && !evidence?.trim())
+    return refuse(`a ${outcome} result needs evidence — cite the operator_http_request exchange id (or exact command and output)${outcome === "blocked" ? " showing the auth wall (the 401/403)" : ` that shows you actually tested ${cls}`}. Otherwise record it as 'na' with a reason.`);
+  // Auth-wall guard: a bare 401/403 on an auth-sensitive class is NOT clean — you couldn't get in to test it.
+  // Force it to 'blocked' so it surfaces as needing credentials instead of a false "no bug here".
+  if (outcome === "clean" && !recon && isAuthSensitiveClass(cls) && looksLikeAuthWall(evidence))
+    return refuse(`that evidence is an authentication wall (a 401/403 / "requires login"), which does NOT prove ${cls} is clean — you never got in to test it. Record it as outcome 'blocked' (and operator_need_credentials for this app) if you have no credentials, or actually authenticate and test the object/role, then mark clean. A real clean needs evidence of a test performed WITH access, e.g. "as user A, requested user B's 40 object ids, none returned".`);
   if (outcome === "clean" && isDiscoveryClass(cls) && !discoveryEvidenceOk(evidence))
     return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 4714 paths from a wordlist, 3 found" or "subfinder: 212 subdomains, 41 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
   if (outcome === "na" && !note?.trim())
     return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
+  if (outcome === "blocked") store.setTargetAuthState(SESSION!, target, "auth_wall");
   store.recordCoverage(SESSION!, { targetId: target, cls, outcome, evidence, note });
   if (!recon && note?.trim()) store.appendTargetNote(SESSION!, target, `[${cls}] ${note.trim()}`);
   store.logEvent(SESSION!, "coverage.record", { target, class: cls, outcome }, "coverage_record");
   const v = store.planView(SESSION!);
   const left = recon ? v.recon.pending : (v.targets.find((t) => t.id === target)?.pending ?? []);
   const where = recon ? "recon" : `"${v.targets.find((t) => t.id === target)?.name ?? target}"`;
-  return ok(left.length ? `recorded. Still uncovered on ${where}: ${left.join(", ")}.` : `recorded — ${where} is fully covered.`);
+  const blockedHint = outcome === "blocked" ? ` Marked needs-credentials — call operator_need_credentials(${target}, …) so the operator can provision access.` : "";
+  return ok((left.length ? `recorded. Still uncovered on ${where}: ${left.join(", ")}.` : `recorded — ${where} is fully covered.`) + blockedHint);
 });
 
 await server.connect(new StdioServerTransport());

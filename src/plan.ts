@@ -14,9 +14,30 @@
  * then correlation. Pure and unit-tested; no I/O here.
  */
 export type Phase = "recon" | "testing" | "correlation";
-export type Outcome = "clean" | "found" | "na"; // a recorded cell; absence of a cell = pending
+// A recorded cell; absence of a cell = pending. "blocked" = the class was reached but sits behind an
+// authentication wall we have no credentials for — so it is NOT tested (not "clean") and NOT a finding;
+// it marks the app as needing credentials. It still counts as recorded, so the gate never traps on it.
+export type Outcome = "clean" | "found" | "na" | "blocked";
+
+// What we know about getting into an application. Drives whether an auth wall reads as "needs
+// credentials" (the real surface is untested) rather than being silently marked clean.
+export type AuthState = "unknown" | "unauthenticated" | "credentialed" | "auth_wall";
+export const AUTH_STATES: AuthState[] = ["unknown", "unauthenticated", "credentialed", "auth_wall"];
 
 export interface RiskClass { key: string; label: string; }
+
+// Classes where a 401/403 means "I couldn't get in to test this", not "there is no bug here". You have
+// to be authenticated to tell whether access control, auth/session handling or business logic is sound,
+// so a bare auth wall on these is a BLOCKED (needs-credentials) result, never clean.
+export const AUTH_SENSITIVE_CLASSES = ["authn_authz", "access_control", "business_logic"];
+export function isAuthSensitiveClass(k: string): boolean { return AUTH_SENSITIVE_CLASSES.includes(k); }
+
+// Evidence that is really just "I hit the login wall" — a 401/403, "requires auth", "before resolver",
+// "unauthenticated". On an auth-sensitive class this is a blocked result, not proof the class is clean.
+const AUTH_WALL_RE = /(^|[^0-9])(401|403)([^0-9]|$)|\b(unauthoriz(?:ed|ation)|unauthenticated|forbidden|requires?\s+(?:auth|authentication|login|a?\s*token|credential|sign[- ]?in)|before\s+resolver|login\s+required|not\s+logged\s+in|needs?\s+(?:auth|login|credential)|auth\s+wall|behind\s+(?:a\s+)?login)\b/i;
+export function looksLikeAuthWall(evidence: string | undefined): boolean {
+  return AUTH_WALL_RE.test(evidence ?? "");
+}
 
 // Recon checklist — the must-do discovery floor (artex "recon_surface"). Global, recorded
 // once against the virtual target "recon".
@@ -59,6 +80,21 @@ export interface PlanState {
   reconPending: string[];     // recon class keys still uncovered
   targets: TargetCoverage[];  // real targets (recon excluded)
   scopeGap?: string[];        // in-scope domains with no registered target (breadth blind spots)
+  credsGap?: string[];        // app names behind an auth wall, tested only unauthenticated (names)
+}
+
+// An application needs credentials when its core is behind a login it couldn't get past: it was flagged
+// auth_wall, or an auth-sensitive class on it is blocked. These apps were tested only at the pre-auth
+// surface, so their real attack surface is untested — surfaced to the operator, never counted as clean.
+export interface CredGapTarget { name: string; authState?: string; cells?: { class: string; outcome: string }[]; }
+export function credsGapOf(targets: CredGapTarget[]): string[] {
+  const out: string[] = [];
+  for (const t of targets || []) {
+    const walled = t.authState === "auth_wall";
+    const blockedSensitive = (t.cells || []).some((c) => c.outcome === "blocked" && isAuthSensitiveClass(c.class));
+    if (walled || blockedSensitive) out.push(t.name);
+  }
+  return out;
 }
 
 /** Classes in `keys` that have no recorded cell in `covered`. */
@@ -161,7 +197,7 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export type GateKind = "recon" | "testing" | "scope" | "correlation";
+export type GateKind = "recon" | "testing" | "scope" | "credentials" | "correlation";
 export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
@@ -169,7 +205,7 @@ export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind;
  * single concrete next step is. Never traps: the orchestrator caps how many times it pushes
  * back, and a genuinely-stuck class can be closed with an `na` cell and a reason.
  */
-export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean; hints?: string[] } = {}): GateDecision {
+export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean; credsNudged?: boolean; hints?: string[] } = {}): GateDecision {
   const phase = derivePhase(st);
   if (phase === "recon") {
     const bits: string[] = [];
@@ -202,6 +238,23 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         `target yet: ${show}. Enumerate each (subdomains + live-host probe) and register every live in-scope app as a ` +
         `target with operator_target_add. If a domain genuinely has no reachable in-scope app, still add one target for ` +
         `it and note what you enumerated. Don't finish while whole in-scope domains are untested.`,
+    };
+  }
+  // credentials: every registered target is covered, but some are only "covered" because their core
+  // sits behind a login we never got past. Push once to make the agent exhaust the pre-auth surface and
+  // record the gap out loud (operator_need_credentials), instead of quietly calling an auth wall clean.
+  const creds = st.credsGap ?? [];
+  if (creds.length && !opts.credsNudged) {
+    const show = creds.slice(0, 8).join(", ") + (creds.length > 8 ? `, and ${creds.length - 8} more` : "");
+    return {
+      phase, blocked: true, kind: "credentials",
+      message: `${creds.length} app(s) sit behind a login you could not get past, so they were tested only ` +
+        `UNAUTHENTICATED: ${show}. A 401/403 is "I couldn't get in", not "no bug" — their real surface ` +
+        `(access control / IDOR / BOLA, privilege escalation, business logic) is untested. For each: ` +
+        `(1) make sure you exhausted the pre-auth surface — registration, password-reset, invite and OAuth/SSO ` +
+        `flows, source maps, API docs/introspection, and any object reachable without a session; ` +
+        `(2) call operator_need_credentials(target, reason) so the operator sees exactly what to provision. ` +
+        `Then reply DONE.`,
     };
   }
   // correlation: every target covered. Push once toward chaining, then allow the finish through.

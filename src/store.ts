@@ -9,7 +9,7 @@ import * as log from "./log.ts";
 import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
-import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, type PlanState } from "./plan.ts";
+import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
 import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
@@ -165,6 +165,12 @@ function migrate(d: Database) {
   // Findings carry their evidence: exchanges operator captured, or a command and its output.
   for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT", "retest TEXT"]) {
     try { d.exec(`ALTER TABLE findings ADD COLUMN ${col}`); } catch { /* already present */ }
+  }
+  // A target is an application, not just a host cluster: track whether we got into it (auth_state) and
+  // the functionality we mapped (features), the object types/ids to test for IDOR/BOLA (objects) and the
+  // roles we know of. These are what make coverage mean "exercised the app", not "probed the host".
+  for (const col of ["auth_state TEXT NOT NULL DEFAULT 'unknown'", "features_json TEXT NOT NULL DEFAULT '[]'", "objects_json TEXT NOT NULL DEFAULT '[]'", "roles_json TEXT NOT NULL DEFAULT '[]'"]) {
+    try { d.exec(`ALTER TABLE targets ADD COLUMN ${col}`); } catch { /* already present */ }
   }
   // There used to be a session type (bug bounty / CTF). A session is now just a goal and
   // a scope, so the column goes; older databases drop it here.
@@ -784,18 +790,50 @@ export function getScreenshot(sessionId: string, id: string) {
 export interface TargetRow {
   id: string; session_id: string; name: string; kind: string;
   hosts_json: string; tech: string; note: string; created_at: number; updated_at: number;
+  auth_state: string; features_json: string; objects_json: string; roles_json: string;
 }
+export interface AppFeature { name: string; note?: string }
+export interface AppObject { type: string; id?: string; note?: string }
 export interface CoverageRow {
   session_id: string; target_id: string; class: string;
   outcome: string; evidence: string; note: string; updated_at: number;
 }
 
-export function addTarget(sessionId: string, t: { name: string; kind?: string; hosts?: string[]; tech?: string; note?: string }): string {
+export function addTarget(sessionId: string, t: { name: string; kind?: string; hosts?: string[]; tech?: string; note?: string; authState?: string }): string {
   const id = uid("tgt"), ts = now();
-  open().query(`INSERT INTO targets (id,session_id,name,kind,hosts_json,tech,note,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run(id, sessionId, t.name, t.kind ?? "app", JSON.stringify(t.hosts ?? []), t.tech ?? "", t.note ?? "", ts, ts);
+  const auth = AUTH_STATES.includes(t.authState as AuthState) ? t.authState! : "unknown";
+  open().query(`INSERT INTO targets (id,session_id,name,kind,hosts_json,tech,note,auth_state,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, sessionId, t.name, t.kind ?? "app", JSON.stringify(t.hosts ?? []), t.tech ?? "", t.note ?? "", auth, ts, ts);
   return id;
+}
+/** Record/extend an application's functionality map: features, testable object types, roles, auth state.
+ *  Arrays are merged (deduped by name/type), so the agent can build the map up across several calls. */
+export function setAppMap(sessionId: string, id: string, m: { features?: AppFeature[]; objects?: AppObject[]; roles?: string[]; authState?: string }): boolean {
+  const d = open();
+  const row = d.query(`SELECT features_json, objects_json, roles_json, auth_state FROM targets WHERE session_id=? AND id=?`)
+    .get(sessionId, id) as { features_json: string; objects_json: string; roles_json: string; auth_state: string } | null;
+  if (!row) return false;
+  const parse = <T>(s: string): T[] => { try { const v = JSON.parse(s || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
+  const mergeBy = <T>(cur: T[], add: T[], key: (x: T) => string): T[] => {
+    const seen = new Map(cur.map((x) => [key(x).toLowerCase(), x]));
+    for (const x of add) { const k = key(x).toLowerCase(); if (k) seen.set(k, { ...(seen.get(k) ?? {}), ...x }); }
+    return [...seen.values()];
+  };
+  const features = m.features ? mergeBy(parse<AppFeature>(row.features_json), m.features.filter((f) => f?.name), (f) => f.name) : parse<AppFeature>(row.features_json);
+  const objects = m.objects ? mergeBy(parse<AppObject>(row.objects_json), m.objects.filter((o) => o?.type), (o) => o.type) : parse<AppObject>(row.objects_json);
+  const rolesCur = parse<string>(row.roles_json);
+  const roles = m.roles ? [...new Set([...rolesCur, ...m.roles.filter(Boolean)])] : rolesCur;
+  const auth = AUTH_STATES.includes(m.authState as AuthState) ? m.authState! : row.auth_state;
+  d.query(`UPDATE targets SET features_json=?, objects_json=?, roles_json=?, auth_state=?, updated_at=? WHERE session_id=? AND id=?`)
+    .run(JSON.stringify(features), JSON.stringify(objects), JSON.stringify(roles), auth, now(), sessionId, id);
+  return true;
+}
+/** Set just the auth posture (e.g. operator_need_credentials marking an app auth-walled). */
+export function setTargetAuthState(sessionId: string, id: string, authState: string): boolean {
+  if (!AUTH_STATES.includes(authState as AuthState)) return false;
+  const r = open().query(`UPDATE targets SET auth_state=?, updated_at=? WHERE session_id=? AND id=?`).run(authState, now(), sessionId, id);
+  return (r as { changes: number }).changes > 0;
 }
 export function listTargets(sessionId: string): TargetRow[] {
   return open().query(`SELECT * FROM targets WHERE session_id=? ORDER BY created_at`).all(sessionId) as TargetRow[];
@@ -835,13 +873,19 @@ export function planView(sessionId: string) {
   }
   const reconCells = byTarget.get(RECON_TARGET) ?? [];
   const reconCovered = reconCells.map((c) => c.class);
+  const parseArr = (s: string) => { try { const v = JSON.parse(s || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
   const targets = listTargets(sessionId).map((t) => {
     const tc = byTarget.get(t.id) ?? [];
     const covered = tc.map((c) => c.class);
     return {
       id: t.id, name: t.name, kind: t.kind, tech: t.tech, note: t.note,
-      hosts: JSON.parse(t.hosts_json || "[]") as string[],
+      hosts: parseArr(t.hosts_json) as string[],
+      authState: t.auth_state || "unknown",
+      features: parseArr(t.features_json) as AppFeature[],
+      objects: parseArr(t.objects_json) as AppObject[],
+      roles: parseArr(t.roles_json) as string[],
       cells: tc.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })),
+      blocked: tc.filter((c) => c.outcome === "blocked").map((c) => c.class),
       skills: matchedSkills(`${t.tech ?? ""} ${t.note ?? ""}`).map((s) => s.id),
       covered, pending: pendingOf(APP_KEYS, covered),
     };
@@ -850,15 +894,16 @@ export function planView(sessionId: string) {
   try { scope = JSON.parse(getSession(sessionId)?.scope_json || "[]"); } catch { /* keep [] */ }
   const scopeDomains = scopeDomainsOf(scope);
   const scopeGap = scopeGapOf(scopeDomains, targets);
+  const credsGap = credsGapOf(targets.map((t) => ({ name: t.name, authState: t.authState, cells: t.cells })));
   const state: PlanState = {
     reconPending: pendingOf(RECON_KEYS, reconCovered),
     targets: targets.map((t) => ({ id: t.id, name: t.name, covered: t.covered, pending: t.pending })),
-    scopeGap,
+    scopeGap, credsGap,
   };
   return {
     phase: derivePhase(state),
     recon: { covered: reconCovered, pending: state.reconPending, cells: reconCells.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })) },
-    targets, scope: { domains: scopeDomains, gap: scopeGap }, state,
+    targets, scope: { domains: scopeDomains, gap: scopeGap }, credsGap, state,
   };
 }
 
