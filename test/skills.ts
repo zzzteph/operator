@@ -10,8 +10,11 @@ let pass = 0, fail = 0;
 const ok = (name: string, cond: boolean) => { if (cond) { pass++; } else { fail++; console.log("FAIL:", name); } };
 
 // ---- library shape (pure defaults) ----
-ok("has the four seeded skills", ["graphql", "auth-sso", "source-secrets", "frameworks"].every((id) => DEFAULT_SKILLS.some((s) => s.id === id)));
+const CORE = ["recon", "access-control", "injection", "xss-client", "ssrf", "smuggling-cache", "upload-traversal", "auth-sso", "graphql", "api", "logic-race", "source-secrets", "frameworks", "llm-app"];
+ok("ships the consolidated WEB library", CORE.every((id) => DEFAULT_SKILLS.some((s) => s.id === id)));
+ok("has at least 14 skills", DEFAULT_SKILLS.length >= 14);
 ok("skill ids are unique", new Set(DEFAULT_SKILLS.map((s) => s.id)).size === DEFAULT_SKILLS.length);
+ok("no skill advertises a brute-force technique", DEFAULT_SKILLS.every((s) => !/brute[- ]?for|credential stuffing|password spray|hashcat|hydra/i.test(s.body.replace(/brute force, out of scope/gi, ""))));
 for (const s of DEFAULT_SKILLS) {
   ok(`${s.id}: has title/summary/match/classes/body`, !!s.title && !!s.summary && s.match.length > 0 && s.classes.length > 0 && s.body.length > 100);
   ok(`${s.id}: body is a short checklist`, s.body.split("\n").length <= 10 && s.body.includes("[ ]"));
@@ -29,8 +32,14 @@ ok("Entra tech → auth-sso skill", m("SPA with Entra ID / MSAL login").includes
 ok("Django tech → frameworks skill", m("Django + nginx, PostgreSQL").includes("frameworks"));
 ok("Laravel tech → frameworks skill", m("Laravel app, Livewire").includes("frameworks"));
 ok("SPA/sourcemap → source-secrets skill", m("React single-page app, webpack bundles, sourcemaps").includes("source-secrets"));
+ok("IDOR note → access-control skill", m("REST API /api/users/{id}, idor suspected").includes("access-control"));
+ok("SQLi note → injection skill", m("login form with a search parameter, possible sqli").includes("injection"));
+ok("webhook note → ssrf skill", m("app has a webhook and an image proxy").includes("ssrf"));
+ok("cache/cdn note → smuggling-cache skill", m("behind a Cloudflare cache/cdn").includes("smuggling-cache"));
+ok("upload note → upload-traversal skill", m("profile avatar file upload").includes("upload-traversal"));
+ok("chatbot note → llm-app skill", m("AI chatbot assistant with RAG").includes("llm-app"));
 ok("a target can match several skills", matchSkills(DEFAULT_SKILLS, "Next.js SPA behind Entra OIDC with a /graphql backend").length >= 3);
-ok("plain static site matches nothing", m("static HTML brochure site, nginx").length === 0);
+ok("plain static site matches nothing", m("plain static brochure page served by nginx").length === 0);
 ok("empty tech matches nothing", m("").length === 0 && m(undefined).length === 0);
 ok("a disabled skill is not matched", matchSkills(DEFAULT_SKILLS.map((s) => ({ ...s, enabled: false })), "/graphql").length === 0);
 
@@ -48,7 +57,7 @@ ok("validate accepts a well-formed skill", validateSkill({ id: "ok-id", title: "
 
 // ---- DB layer (editable store) ----
 const seeded = store.listSkills();
-ok("DB seeds the four defaults on open", ["graphql", "auth-sso", "source-secrets", "frameworks"].every((id) => seeded.some((s) => s.id === id)));
+ok("DB seeds the full built-in library on open", CORE.every((id) => seeded.some((s) => s.id === id)));
 ok("seeded skills are flagged built-in + enabled", seeded.filter((s) => ["graphql", "auth-sso"].includes(s.id)).every((s) => s.builtin && s.enabled));
 ok("store matcher routes tech → skill", store.matchedSkills("apollo graphql").map((s) => s.id).includes("graphql"));
 ok("store resolves a skill by id", store.resolveSkillFor("graphql")?.id === "graphql");

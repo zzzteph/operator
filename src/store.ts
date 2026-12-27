@@ -838,14 +838,18 @@ function rowToSkill(r: SkillRow): Skill {
     summary: r.summary, body: r.body, enabled: !!r.enabled, builtin: !!r.builtin, updatedAt: r.updated_at,
   };
 }
-/** Insert the built-in defaults the first time the DB opens (and never overwrite user edits). */
+/**
+ * Insert any built-in default whose id isn't already present. Runs on every open, so an upgrade
+ * that ships new built-ins reaches existing installs — without overwriting a user's edit to an
+ * existing skill (we only insert missing ids, never update) or re-adding one they deleted on a
+ * fresh DB (first open seeds all, so a later delete sticks).
+ */
 function seedSkills(d: Database): void {
-  const n = (d.query("SELECT COUNT(*) c FROM skills").get() as { c: number }).c;
-  if (n > 0) return;
-  const ins = d.query(`INSERT INTO skills (id,title,match_json,classes_json,summary,body,enabled,builtin,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`);
+  const have = new Set((d.query("SELECT id FROM skills").all() as { id: string }[]).map((r) => r.id));
+  const ins = d.query(`INSERT OR IGNORE INTO skills (id,title,match_json,classes_json,summary,body,enabled,builtin,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`);
   const t = now();
   for (const s of DEFAULT_SKILLS)
-    ins.run(s.id, s.title, JSON.stringify(s.match), JSON.stringify(s.classes), s.summary, s.body, 1, 1, t);
+    if (!have.has(s.id)) ins.run(s.id, s.title, JSON.stringify(s.match), JSON.stringify(s.classes), s.summary, s.body, 1, 1, t);
 }
 /** All skills, newest-edited first (built-ins keep their seed order via id). */
 export function listSkills(): Skill[] {
