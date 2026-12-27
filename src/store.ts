@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
 import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, type PlanState } from "./plan.ts";
-import { skillsForText } from "./skills.ts";
+import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
 export type HypothesisStatus = "proposed" | "testing" | "confirmed" | "refuted" | "abandoned";
@@ -40,6 +40,7 @@ export function open(path = process.env.OPERATOR_DB || "./operator.db"): Databas
   db = new Database(path, { create: true });
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
   migrate(db);
+  seedSkills(db);
   return db;
 }
 
@@ -142,6 +143,18 @@ function migrate(d: Database) {
     PRIMARY KEY (session_id, target_id, class)
   );
   CREATE INDEX IF NOT EXISTS idx_target_session ON targets(session_id, created_at);
+  -- Skills: short, editable attack playbooks the agent loads for a matching stack (see skills.ts).
+  -- Seeded from DEFAULT_SKILLS on first open, then user-editable. Not tied to a session.
+  CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, match_json TEXT NOT NULL DEFAULT '[]',
+    classes_json TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, builtin INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
+  );
+  -- Skill misses: a skill the agent asked for that didn't exist (artex's skill-gap idea). The
+  -- evidence-backed backlog of skills worth adding.
+  CREATE TABLE IF NOT EXISTS skill_misses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, query TEXT NOT NULL, created_at INTEGER NOT NULL
+  );
   `);
   // migrate older DBs that predate later columns
   try { d.exec("ALTER TABLE hypotheses ADD COLUMN confidence INTEGER"); } catch { /* already present */ }
@@ -797,7 +810,7 @@ export function planView(sessionId: string) {
       id: t.id, name: t.name, kind: t.kind, tech: t.tech, note: t.note,
       hosts: JSON.parse(t.hosts_json || "[]") as string[],
       cells: tc.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })),
-      skills: skillsForText(`${t.tech ?? ""} ${t.note ?? ""}`).map((s) => s.id),
+      skills: matchedSkills(`${t.tech ?? ""} ${t.note ?? ""}`).map((s) => s.id),
       covered, pending: pendingOf(APP_KEYS, covered),
     };
   });
@@ -815,6 +828,66 @@ export function planView(sessionId: string) {
     recon: { covered: reconCovered, pending: state.reconPending, cells: reconCells.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })) },
     targets, scope: { domains: scopeDomains, gap: scopeGap }, state,
   };
+}
+
+// ---- skills (editable attack playbooks; see skills.ts) ----
+interface SkillRow { id: string; title: string; match_json: string; classes_json: string; summary: string; body: string; enabled: number; builtin: number; updated_at: number; }
+function rowToSkill(r: SkillRow): Skill {
+  return {
+    id: r.id, title: r.title, match: JSON.parse(r.match_json || "[]"), classes: JSON.parse(r.classes_json || "[]"),
+    summary: r.summary, body: r.body, enabled: !!r.enabled, builtin: !!r.builtin, updatedAt: r.updated_at,
+  };
+}
+/** Insert the built-in defaults the first time the DB opens (and never overwrite user edits). */
+function seedSkills(d: Database): void {
+  const n = (d.query("SELECT COUNT(*) c FROM skills").get() as { c: number }).c;
+  if (n > 0) return;
+  const ins = d.query(`INSERT INTO skills (id,title,match_json,classes_json,summary,body,enabled,builtin,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`);
+  const t = now();
+  for (const s of DEFAULT_SKILLS)
+    ins.run(s.id, s.title, JSON.stringify(s.match), JSON.stringify(s.classes), s.summary, s.body, 1, 1, t);
+}
+/** All skills, newest-edited first (built-ins keep their seed order via id). */
+export function listSkills(): Skill[] {
+  return (open().query("SELECT * FROM skills ORDER BY builtin DESC, updated_at DESC, id").all() as SkillRow[]).map(rowToSkill);
+}
+export function getSkillRow(id: string): Skill | undefined {
+  const r = open().query("SELECT * FROM skills WHERE id=?").get(id) as SkillRow | null;
+  return r ? rowToSkill(r) : undefined;
+}
+/** Enabled skills whose fingerprints match the given text (target tech/note). */
+export function matchedSkills(text: string | undefined): Skill[] {
+  return matchSkills(listSkills(), text);
+}
+/** Resolve a skill by id or query, enabled only — what operator_skill serves. */
+export function resolveSkillFor(query: string): Skill | undefined {
+  return resolveSkill(listSkills().filter((s) => s.enabled), query);
+}
+/** Create or replace a skill. Returns the stored row. */
+export function upsertSkill(s: Skill): Skill {
+  open().query(`INSERT INTO skills (id,title,match_json,classes_json,summary,body,enabled,builtin,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET title=excluded.title, match_json=excluded.match_json,
+                  classes_json=excluded.classes_json, summary=excluded.summary, body=excluded.body,
+                  enabled=excluded.enabled, updated_at=excluded.updated_at`)
+    .run(s.id, s.title, JSON.stringify(s.match), JSON.stringify(s.classes ?? []), s.summary ?? "", s.body,
+         s.enabled === false ? 0 : 1, s.builtin ? 1 : (getSkillRow(s.id)?.builtin ? 1 : 0), now());
+  return getSkillRow(s.id)!;
+}
+export function setSkillEnabled(id: string, enabled: boolean): void {
+  open().query("UPDATE skills SET enabled=?, updated_at=? WHERE id=?").run(enabled ? 1 : 0, now(), id);
+}
+export function deleteSkill(id: string): void {
+  open().query("DELETE FROM skills WHERE id=?").run(id);
+}
+/** Log a skill the agent asked for that didn't resolve (the skill-gap backlog). */
+export function recordSkillMiss(sessionId: string | null, query: string): void {
+  open().query("INSERT INTO skill_misses (session_id,query,created_at) VALUES (?,?,?)").run(sessionId, query.slice(0, 128), now());
+}
+/** Requested-but-missing skills, most-wanted first — the evidence-backed backlog. */
+export function skillMissReport(limit = 50): { query: string; count: number; last_at: number }[] {
+  return open().query(`SELECT query, COUNT(*) count, MAX(created_at) last_at FROM skill_misses
+                       GROUP BY query ORDER BY count DESC, last_at DESC LIMIT ?`).all(limit) as any;
 }
 
 export function eventsSince(sessionId: string, afterId = 0, limit = 200) {

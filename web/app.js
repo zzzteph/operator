@@ -76,6 +76,7 @@ function setShell(on) {
     <a href="#/new" data-nav="new">${I.plus}<span>New session</span></a>
     <div class="nav-h">Settings</div>
     <a href="#/profiles" data-nav="profiles">${I.cpu}<span>Profiles</span></a>
+    <a href="#/skills" data-nav="skills">${I.target}<span>Skills</span></a>
     <a href="#/account" data-nav="account">${I.user}<span>Account</span></a>
     ${myRole === "admin" ? `<a href="#/users" data-nav="users">${I.users}<span>Users</span></a>` : ""}`;
   $("side-foot").innerHTML = `
@@ -140,6 +141,7 @@ function route() {
   const run = (p) => p.catch((e) => { if (authed) failPage(e); });
   if (h === "/new") return run(newSession());
   if (h === "/profiles") return run(profilesView());
+  if (h === "/skills") return run(skillsView());
   if (h === "/account") return run(accountView());
   if (h === "/users") return run(usersView());
   const m = h.match(/^\/s\/([^/?]+)/);
@@ -150,6 +152,140 @@ function failPage(e) {
   page();
   view.innerHTML = `<div class="banner err"><div class="msg"><b>Couldn't load this page.</b> ${esc(e.message)}</div></div>
     <a class="btn" href="#/">Back to sessions</a>`;
+}
+
+// ---------------- skills (editable attack playbooks) ----------------
+async function skillsView() {
+  markNav("skills"); page();
+  let editing = null; // id being edited, or null for a new skill
+  view.innerHTML = `
+  <header class="page-head"><div class="lead">
+    <h1 class="page-title">Skills</h1>
+    <p class="page-sub">Short, checklist-style attack playbooks the agent loads for a matching stack — so a cheaper model follows a procedure instead of improvising. operator names the matching skill when a target is fingerprinted, and won't let a class be marked clean until its skill is worked. Edits reach runs on their next step.</p>
+  </div><div class="head-actions">
+    <button class="btn btn-ghost btn-sm" id="sk-export">Export</button>
+    <label class="btn btn-ghost btn-sm" for="sk-import">Import</label>
+    <input type="file" id="sk-import" accept="application/json" hidden>
+    <button class="btn btn-primary btn-sm" id="sk-new">New skill</button>
+  </div></header>
+  <div class="grid-2">
+    <section class="card"><div class="card-head"><h2 class="card-title">Skills <span class="n" id="sk-n"></span></h2></div>
+      <div class="list" id="sk-list"></div></section>
+    <div class="stack">
+      <section class="card hidden" id="sk-form"><div class="card-head"><h2 class="card-title" id="sk-form-title">New skill</h2>
+        <button class="btn btn-ghost btn-sm" id="sk-cancel">Cancel</button></div>
+        <div class="card-body">
+          <div class="field"><label class="label" for="sk-id">ID <span class="opt">— a–z, 0–9, -</span></label>
+            <input class="input mono" id="sk-id" placeholder="graphql" autocomplete="off"></div>
+          <div class="field"><label class="label" for="sk-title">Title</label>
+            <input class="input" id="sk-title" placeholder="GraphQL"></div>
+          <div class="field"><label class="label" for="sk-summary">Summary <span class="opt">— one line</span></label>
+            <input class="input" id="sk-summary" placeholder="Introspection → mutations → field authz → impact."></div>
+          <div class="field"><label class="label" for="sk-match">Triggers <span class="opt">— comma-separated fingerprints matched against a target's tech</span></label>
+            <input class="input mono" id="sk-match" placeholder="graphql, /graphql, apollo, hasura"></div>
+          <div class="field"><span class="label">Classes it deepens</span>
+            <div class="chips" id="sk-classes">${PLAN_APP.map(([k, label]) => `<label class="chip-check"><input type="checkbox" value="${k}"> ${esc(label)}</label>`).join("")}</div></div>
+          <div class="field"><label class="label" for="sk-body">Checklist</label>
+            <textarea class="textarea mono" id="sk-body" rows="10" placeholder="[ ] step one&#10;[ ] step two&#10;→ ESCALATE & RECORD: turn it into real access, record the finding + chain."></textarea>
+            <p class="help">Keep it short — a checklist, ending in a <b>→ escalate &amp; record</b> step that pushes to real impact.</p></div>
+          <label class="check mt-2"><input type="checkbox" id="sk-enabled" checked> Enabled</label>
+          <div class="banner err hidden mt-2" id="sk-err"></div>
+          <div class="form-actions"><button class="btn btn-primary" id="sk-save">Save skill</button></div>
+        </div></section>
+      <section class="card"><div class="card-head"><h2 class="card-title">Requested by the agent <span class="n" id="sk-miss-n"></span></h2></div>
+        <div class="card-body"><p class="help">Skills the agent asked for that don't exist yet — an evidence-backed backlog from real runs. Add one to fill the gap.</p>
+          <div id="sk-missing"></div></div></section>
+    </div>
+  </div>`;
+
+  const classBoxes = () => [...document.querySelectorAll("#sk-classes input:checked")].map((b) => b.value);
+  const setClasses = (cls) => document.querySelectorAll("#sk-classes input").forEach((b) => { b.checked = (cls || []).includes(b.value); });
+
+  function openForm(s) {
+    editing = s?.id ?? null;
+    $("sk-form").classList.remove("hidden");
+    $("sk-form-title").textContent = s ? `Edit "${s.id}"${s.builtin ? " (built-in)" : ""}` : "New skill";
+    $("sk-id").value = s?.id ?? ""; $("sk-id").disabled = !!s;
+    $("sk-title").value = s?.title ?? ""; $("sk-summary").value = s?.summary ?? "";
+    $("sk-match").value = (s?.match ?? []).join(", "); setClasses(s?.classes);
+    $("sk-body").value = s?.body ?? ""; $("sk-enabled").checked = s ? s.enabled !== false : true;
+    $("sk-err").classList.add("hidden");
+    $("sk-form").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  function closeForm() { editing = null; $("sk-form").classList.add("hidden"); }
+
+  async function save(btn) {
+    const skill = {
+      id: val("sk-id").toLowerCase(), title: val("sk-title"), summary: val("sk-summary"),
+      match: val("sk-match").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
+      classes: classBoxes(), body: $("sk-body").value, enabled: $("sk-enabled").checked,
+    };
+    busy(btn, true);
+    try { await api("/api/skills", json("POST", skill)); closeForm(); await load(); }
+    catch (e) { const el = $("sk-err"); el.textContent = e.message; el.classList.remove("hidden"); }
+    finally { busy(btn, false); }
+  }
+
+  function skillCard(s) {
+    return `<div class="list-row sk-row ${s.enabled ? "" : "off"}" data-id="${esc(s.id)}">
+      <div class="lr-main">
+        <div class="lr-title"><span class="skill-chip">${esc(s.id)}</span> <b>${esc(s.title)}</b>
+          ${s.builtin ? `<span class="tag-mini">built-in</span>` : ""}${s.enabled ? "" : `<span class="tag-mini off">off</span>`}</div>
+        <div class="lr-sub">${esc(s.summary || "")}</div>
+        <div class="lr-sub muted">triggers: ${(s.match || []).map((m) => `<span class="mono">${esc(m)}</span>`).join(", ") || "—"}</div>
+      </div>
+      <div class="lr-actions">
+        <button class="btn btn-ghost btn-sm" data-act="toggle">${s.enabled ? "Disable" : "Enable"}</button>
+        <button class="btn btn-ghost btn-sm" data-act="edit">Edit</button>
+        <button class="btn btn-ghost btn-sm danger" data-act="del">Delete</button>
+      </div></div>`;
+  }
+
+  let skills = [];
+  async function load() {
+    const d = await api("/api/skills");
+    skills = d.skills || [];
+    $("sk-n").textContent = skills.length;
+    $("sk-list").innerHTML = skills.map(skillCard).join("") || `<p class="muted" style="padding:16px">No skills yet.</p>`;
+    const miss = d.missing || [];
+    $("sk-miss-n").textContent = miss.length || "";
+    $("sk-missing").innerHTML = miss.length
+      ? miss.map((m) => `<div class="miss-row"><span class="mono">${esc(m.query)}</span><span class="miss-count">${m.count}×</span>
+          <button class="btn btn-ghost btn-sm" data-make="${esc(m.query)}">Create</button></div>`).join("")
+      : `<p class="muted">Nothing requested yet.</p>`;
+  }
+
+  $("sk-new").onclick = () => openForm(null);
+  $("sk-cancel").onclick = closeForm;
+  $("sk-save").onclick = (e) => save(e.currentTarget);
+  $("sk-export").onclick = () => {
+    const blob = new Blob([JSON.stringify({ skills }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = "operator-skills.json"; a.click(); URL.revokeObjectURL(a.href);
+  };
+  $("sk-import").onchange = async (e) => {
+    const f = e.target.files?.[0]; if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text());
+      const r = await api("/api/skills/import", json("POST", { skills: parsed.skills || parsed }));
+      await load();
+      alert(`Imported ${r.imported.length} skill(s).${r.errors.length ? `\nSkipped:\n${r.errors.join("\n")}` : ""}`);
+    } catch (err) { alert("Import failed: " + err.message); }
+    e.target.value = "";
+  };
+  $("sk-list").onclick = async (e) => {
+    const row = e.target.closest(".sk-row"); const act = e.target.closest("[data-act]")?.dataset.act;
+    if (!row || !act) return;
+    const id = row.dataset.id; const s = skills.find((x) => x.id === id);
+    if (act === "edit") openForm(s);
+    else if (act === "toggle") { await api(`/api/skills/${id}`, json("PATCH", { enabled: !s.enabled })); await load(); }
+    else if (act === "del") { if (confirm(`Delete skill "${id}"?`)) { await api(`/api/skills/${id}`, { method: "DELETE" }); if (editing === id) closeForm(); await load(); } }
+  };
+  $("sk-missing").onclick = (e) => {
+    const q = e.target.closest("[data-make]")?.dataset.make; if (!q) return;
+    openForm(null); $("sk-id").value = q.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 32); $("sk-match").value = q.toLowerCase(); $("sk-title").focus();
+  };
+  await load();
 }
 
 // ---------------- sessions dashboard ----------------
@@ -1302,6 +1438,7 @@ function describe(e) {
   if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}${p.exchanges ? ` <span class="muted">· ${plural(p.exchanges, "exchange")} as evidence</span>` : ""}`];
   if (t === "finding.retest") return [p.reproduced ? "finding" : "warn", p.reproduced ? `Retest: <b>reproduced</b> <span class="muted">· replayed the proving request, still ${esc(String(p.new))}</span>` : `Retest: <b>NOT reproduced</b> <span class="muted">· was ${esc(String(p.old ?? "?"))}, now ${esc(String(p.new ?? "no status"))} — recheck</span>`];
   if (t === "skill.loaded") return ["tool", `Loaded skill <b>${esc(p.id || "")}</b>${p.title ? ` <span class="muted">· ${esc(p.title)}</span>` : ""}`];
+  if (t === "skill.miss") return ["warn", `Asked for a skill that doesn't exist: <b>${esc(p.query || "")}</b> <span class="muted">· logged to the backlog</span>`];
   if (t === "http.exchange") return ["tool", `<b>${esc(p.method || "HTTP")}</b> <span class="mono">${esc(short(p.url || "", 160))}</span> → <b>${esc(p.status ?? "no answer")}</b>${p.ms != null ? ` <span class="muted">${num(p.ms)} ms · kept as evidence</span>` : ""}`];
   if (t === "chain.record") return ["chain", "Attack path recorded"];
   if (t === "screenshot.attach") return ["ok", "Screenshot attached"];
@@ -1753,7 +1890,8 @@ async function renderSkillLib() {
   const host = document.getElementById("skill-lib");
   if (!host) return;
   try {
-    const { skills } = await api(`/api/skills`);
+    const all = (await api(`/api/skills`)).skills || [];
+    const skills = all.filter((s) => s.enabled);
     const n = document.getElementById("skill-n"); if (n) n.textContent = `${skills.length} available`;
     host.innerHTML = skills.map((s) => `
       <details class="skill">

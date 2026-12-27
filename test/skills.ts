@@ -1,36 +1,86 @@
-// The skill library + matching. Pure: every skill is well-formed and ends in an escalation step,
-// and fingerprint matching routes a target's tech to the right playbook(s).
+// Skills: the pure matcher/validator (skills.ts) and the editable DB layer (store.ts).
+// Every default is a short checklist ending in an escalation step; fingerprint matching routes a
+// target's tech to the right playbook; the DB seeds the defaults, hides disabled skills from the
+// matcher, and logs misses as a backlog.
 //   OPERATOR_DB=<scratch>/x.db bun run test/skills.ts
-import { SKILLS, skillsForText, getSkill, listSkills } from "../src/skills";
+import { DEFAULT_SKILLS, matchSkills, resolveSkill, validateSkill } from "../src/skills";
+import * as store from "../src/store";
 
 let pass = 0, fail = 0;
 const ok = (name: string, cond: boolean) => { if (cond) { pass++; } else { fail++; console.log("FAIL:", name); } };
 
-// ---- library shape ----
-ok("has the four seeded skills", ["graphql", "auth-sso", "source-secrets", "frameworks"].every((id) => SKILLS.some((s) => s.id === id)));
-ok("skill ids are unique", new Set(SKILLS.map((s) => s.id)).size === SKILLS.length);
-for (const s of SKILLS) {
-  ok(`${s.id}: has title/summary/match/classes/body`, !!s.title && !!s.summary && s.match.length > 0 && s.classes.length > 0 && s.body.length > 200);
+// ---- library shape (pure defaults) ----
+ok("has the four seeded skills", ["graphql", "auth-sso", "source-secrets", "frameworks"].every((id) => DEFAULT_SKILLS.some((s) => s.id === id)));
+ok("skill ids are unique", new Set(DEFAULT_SKILLS.map((s) => s.id)).size === DEFAULT_SKILLS.length);
+for (const s of DEFAULT_SKILLS) {
+  ok(`${s.id}: has title/summary/match/classes/body`, !!s.title && !!s.summary && s.match.length > 0 && s.classes.length > 0 && s.body.length > 100);
+  ok(`${s.id}: body is a short checklist`, s.body.split("\n").length <= 10 && s.body.includes("[ ]"));
   ok(`${s.id}: match terms are lowercase`, s.match.every((m) => m === m.toLowerCase()));
   ok(`${s.id}: classes are real app classes`, s.classes.every((c) => ["route_discovery", "authn_authz", "access_control", "injection", "ssrf", "business_logic", "misconfig", "known_cve"].includes(c)));
-  ok(`${s.id}: body drives escalation/impact (not stop-at-leak)`, /escalat|record the access|real access|impact|chain/i.test(s.body));
+  ok(`${s.id}: body drives escalation/impact (not stop-at-leak)`, /escalat|record|real access|impact|chain/i.test(s.body));
+  ok(`${s.id}: ends in an arrow escalate/record step`, /→\s*escalat/i.test(s.body));
+  ok(`${s.id}: validates clean`, validateSkill(s) === undefined);
 }
 
-// ---- matching routes a fingerprint to the right playbook ----
-ok("GraphQL tech → graphql skill", skillsForText("Apollo GraphQL API at /graphql").map((s) => s.id).includes("graphql"));
-ok("Entra tech → auth-sso skill", skillsForText("SPA with Entra ID / MSAL login").map((s) => s.id).includes("auth-sso"));
-ok("Django tech → frameworks skill", skillsForText("Django + nginx, PostgreSQL").map((s) => s.id).includes("frameworks"));
-ok("Laravel tech → frameworks skill", skillsForText("Laravel app, Livewire").map((s) => s.id).includes("frameworks"));
-ok("SPA/sourcemap → source-secrets skill", skillsForText("React single-page app, webpack bundles, sourcemaps").map((s) => s.id).includes("source-secrets"));
-ok("a target can match several skills", skillsForText("Next.js SPA behind Entra OIDC with a /graphql backend").length >= 3);
-ok("plain static site matches nothing", skillsForText("static HTML brochure site, nginx").length === 0);
-ok("empty tech matches nothing", skillsForText("").length === 0 && skillsForText(undefined).length === 0);
+// ---- matching routes a fingerprint to the right playbook (pure) ----
+const m = (t: string | undefined) => matchSkills(DEFAULT_SKILLS, t).map((s) => s.id);
+ok("GraphQL tech → graphql skill", m("Apollo GraphQL API at /graphql").includes("graphql"));
+ok("Entra tech → auth-sso skill", m("SPA with Entra ID / MSAL login").includes("auth-sso"));
+ok("Django tech → frameworks skill", m("Django + nginx, PostgreSQL").includes("frameworks"));
+ok("Laravel tech → frameworks skill", m("Laravel app, Livewire").includes("frameworks"));
+ok("SPA/sourcemap → source-secrets skill", m("React single-page app, webpack bundles, sourcemaps").includes("source-secrets"));
+ok("a target can match several skills", matchSkills(DEFAULT_SKILLS, "Next.js SPA behind Entra OIDC with a /graphql backend").length >= 3);
+ok("plain static site matches nothing", m("static HTML brochure site, nginx").length === 0);
+ok("empty tech matches nothing", m("").length === 0 && m(undefined).length === 0);
+ok("a disabled skill is not matched", matchSkills(DEFAULT_SKILLS.map((s) => ({ ...s, enabled: false })), "/graphql").length === 0);
 
-// ---- resolve by id / keyword ----
-ok("getSkill by exact id", getSkill("graphql")?.id === "graphql");
-ok("getSkill by keyword", getSkill("entra")?.id === "auth-sso");
-ok("getSkill unknown → undefined", getSkill("cobol") === undefined);
-ok("listSkills carries id/title/summary/triggers", listSkills().every((s) => s.id && s.title && s.summary && s.match.length > 0));
+// ---- resolve by id / keyword (pure) ----
+ok("resolveSkill by exact id", resolveSkill(DEFAULT_SKILLS, "graphql")?.id === "graphql");
+ok("resolveSkill by keyword", resolveSkill(DEFAULT_SKILLS, "entra")?.id === "auth-sso");
+ok("resolveSkill unknown → undefined", resolveSkill(DEFAULT_SKILLS, "cobol") === undefined);
+
+// ---- validation ----
+ok("validate rejects a bad id", !!validateSkill({ id: "Bad Id!", title: "x", match: ["a"], body: "x".repeat(40) }));
+ok("validate rejects no match terms", !!validateSkill({ id: "ok-id", title: "x", match: [], body: "x".repeat(40) }));
+ok("validate rejects a too-short body", !!validateSkill({ id: "ok-id", title: "x", match: ["a"], body: "short" }));
+ok("validate rejects a bad class", !!validateSkill({ id: "ok-id", title: "x", match: ["a"], classes: ["nope"], body: "x".repeat(40) }));
+ok("validate accepts a well-formed skill", validateSkill({ id: "ok-id", title: "Fine", match: ["a"], classes: ["injection"], body: "[ ] do a thing\n→ escalate & record" }) === undefined);
+
+// ---- DB layer (editable store) ----
+const seeded = store.listSkills();
+ok("DB seeds the four defaults on open", ["graphql", "auth-sso", "source-secrets", "frameworks"].every((id) => seeded.some((s) => s.id === id)));
+ok("seeded skills are flagged built-in + enabled", seeded.filter((s) => ["graphql", "auth-sso"].includes(s.id)).every((s) => s.builtin && s.enabled));
+ok("store matcher routes tech → skill", store.matchedSkills("apollo graphql").map((s) => s.id).includes("graphql"));
+ok("store resolves a skill by id", store.resolveSkillFor("graphql")?.id === "graphql");
+
+// add a custom skill
+store.upsertSkill({ id: "jwt", title: "JWT", match: ["jwt", "jsonwebtoken"], classes: ["authn_authz"], summary: "alg=none etc", body: "[ ] try alg=none\n→ escalate & record", enabled: true });
+ok("upsert adds a custom skill", store.listSkills().some((s) => s.id === "jwt" && !s.builtin));
+ok("custom skill is matchable", store.matchedSkills("a jsonwebtoken here").map((s) => s.id).includes("jwt"));
+
+// edit it
+store.upsertSkill({ id: "jwt", title: "JWT attacks", match: ["jwt"], classes: ["authn_authz"], summary: "s", body: "[ ] edited\n→ escalate & record", enabled: true });
+ok("upsert edits in place (no dupe)", store.listSkills().filter((s) => s.id === "jwt").length === 1);
+ok("edit took effect", store.getSkillRow("jwt")?.title === "JWT attacks");
+
+// disable hides from the matcher
+store.setSkillEnabled("graphql", false);
+ok("disabled skill drops out of the matcher", !store.matchedSkills("apollo graphql").some((s) => s.id === "graphql"));
+ok("disabled skill is not resolvable", store.resolveSkillFor("graphql") === undefined);
+ok("disabled skill still listed (for the editor)", store.listSkills().some((s) => s.id === "graphql" && !s.enabled));
+store.setSkillEnabled("graphql", true);
+
+// misses → backlog
+store.recordSkillMiss(null, "websocket");
+store.recordSkillMiss(null, "websocket");
+store.recordSkillMiss(null, "grpc");
+const miss = store.skillMissReport();
+ok("miss report counts and ranks requests", miss[0]?.query === "websocket" && miss[0]?.count === 2);
+ok("miss report includes a single request", miss.some((x) => x.query === "grpc" && x.count === 1));
+
+// delete
+store.deleteSkill("jwt");
+ok("delete removes a skill", !store.listSkills().some((s) => s.id === "jwt"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

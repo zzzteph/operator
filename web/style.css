@@ -567,6 +567,29 @@ hr.sep { background: var(--border); height: 1px; margin: 16px 0; }
 .skill-body { padding: 10px 12px; }
 .skill-trig { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
 .skill-body .code { white-space: pre-wrap; font-size: 11.5px; line-height: 1.5; max-height: none; }
+/* skills settings page */
+.head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.list-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between;
+  padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.list-row:last-child { border-bottom: none; }
+.list-row.off { opacity: .55; }
+.lr-main { min-width: 0; flex: 1; }
+.lr-title { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.lr-sub { font-size: 12px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+.lr-sub.muted { opacity: .8; }
+.lr-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.tag-mini { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; padding: 1px 6px; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--muted); }
+.tag-mini.off { color: var(--c-warn); border-color: var(--c-warn-bd); background: var(--c-warn-bg); }
+.chip-check { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; padding: 4px 9px; border-radius: 7px;
+  border: 1px solid var(--border-strong); background: var(--surface-2); cursor: pointer; }
+.chip-check input { margin: 0; }
+.check { display: inline-flex; gap: 7px; align-items: center; font-size: 13px; cursor: pointer; }
+.btn.danger { color: var(--c-crit); }
+.miss-row { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.miss-row:last-child { border-bottom: none; }
+.miss-row .mono { flex: 1; min-width: 0; word-break: break-word; }
+.miss-count { font-size: 11px; color: var(--muted); }
 .cov-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .cov { font-size: 11.5px; line-height: 1; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border-strong);
   background: var(--surface-2); color: var(--muted); white-space: nowrap; cursor: default; }

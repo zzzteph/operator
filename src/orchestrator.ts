@@ -18,7 +18,6 @@ import * as log from "./log.ts";
 import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 import * as plan from "./plan.ts";
-import { skillsForText } from "./skills.ts";
 
 interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; dispose?: () => void; }
 const running = new Map<string, Running>();
@@ -489,7 +488,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
             let suffix = "";
             if (dec.kind === "testing" && dec.focus) {
               const ft = view.targets.find((t) => t.id === dec.focus);
-              const sk = ft ? skillsForText(`${ft.tech ?? ""} ${ft.note ?? ""}`) : [];
+              const sk = ft ? store.matchedSkills(`${ft.tech ?? ""} ${ft.note ?? ""}`) : [];
               if (sk.length) suffix = ` It matches ${sk.length === 1 ? "a skill" : "skills"}: ${sk.map((s) => s.id).join(", ")} — load ${sk.length === 1 ? "it" : "each"} with operator_skill and follow it to its ESCALATE & RECORD step before marking classes clean.`;
             }
             act.resume(rootSession, coverageNudge(dec) + suffix);

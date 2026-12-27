@@ -14,7 +14,7 @@ import { badScopeLines, parseScope } from "./scope.ts";
 import * as bb from "./bugbounty.ts";
 import { listModels, verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
-import { SKILLS } from "./skills.ts";
+import { validateSkill, type Skill } from "./skills.ts";
 
 const DIR = new URL("../web/", import.meta.url).pathname;
 store.open();
@@ -119,7 +119,51 @@ const server = Bun.serve({
       const adminOnly = () => meU.role === "admin";
 
       if (p === "/api/me" && req.method === "GET") return json({ user: meU.username, role: meU.role });
-      if (p === "/api/skills" && req.method === "GET") return json({ skills: SKILLS });
+      if (p === "/api/skills" && req.method === "GET") return json({ skills: store.listSkills(), missing: store.skillMissReport(30) });
+      if (p === "/api/skills" && req.method === "POST") {
+        const bodyIn = (await req.json().catch(() => null)) as Partial<Skill> | null;
+        if (!bodyIn) return bad("invalid JSON");
+        const skill: Skill = {
+          id: String(bodyIn.id ?? "").trim().toLowerCase(),
+          title: String(bodyIn.title ?? "").trim(),
+          match: Array.isArray(bodyIn.match) ? bodyIn.match.map((m) => String(m).trim().toLowerCase()).filter(Boolean) : [],
+          classes: Array.isArray(bodyIn.classes) ? bodyIn.classes.map(String) : [],
+          summary: String(bodyIn.summary ?? "").trim(),
+          body: String(bodyIn.body ?? ""),
+          enabled: bodyIn.enabled !== false,
+        };
+        const err = validateSkill(skill);
+        if (err) return bad(err);
+        return json({ skill: store.upsertSkill(skill) });
+      }
+      if (p === "/api/skills/import" && req.method === "POST") {
+        const bodyIn = (await req.json().catch(() => null)) as { skills?: Partial<Skill>[] } | null;
+        const arr = bodyIn?.skills;
+        if (!Array.isArray(arr)) return bad("expected { skills: [...] }");
+        const imported: string[] = [], errors: string[] = [];
+        for (const raw of arr) {
+          const skill: Skill = {
+            id: String(raw.id ?? "").trim().toLowerCase(), title: String(raw.title ?? "").trim(),
+            match: Array.isArray(raw.match) ? raw.match.map((m) => String(m).trim().toLowerCase()).filter(Boolean) : [],
+            classes: Array.isArray(raw.classes) ? raw.classes.map(String) : [],
+            summary: String(raw.summary ?? "").trim(), body: String(raw.body ?? ""), enabled: raw.enabled !== false,
+          };
+          const err = validateSkill(skill);
+          if (err) { errors.push(`${skill.id || "?"}: ${err}`); continue; }
+          store.upsertSkill(skill); imported.push(skill.id);
+        }
+        return json({ imported, errors });
+      }
+      if (p === "/api/skills/missing" && req.method === "GET") return json({ missing: store.skillMissReport(100) });
+      {
+        const m = p.match(/^\/api\/skills\/([a-z0-9-]{2,32})$/);
+        if (m && req.method === "DELETE") { store.deleteSkill(m[1]!); return json({ ok: true }); }
+        if (m && req.method === "PATCH") {
+          const bodyIn = (await req.json().catch(() => null)) as { enabled?: boolean } | null;
+          if (bodyIn && typeof bodyIn.enabled === "boolean") { store.setSkillEnabled(m[1]!, bodyIn.enabled); return json({ ok: true }); }
+          return bad("expected { enabled: boolean }");
+        }
+      }
       if (p === "/api/logout" && req.method === "POST") {
         const tok = auth.tokenOf(req); if (tok) auth.revoke(tok);
         return new Response(JSON.stringify({ ok: true }), {
