@@ -306,6 +306,17 @@ const retestPill = (t) => {
   const k = low.startsWith("reproduced") ? "ok" : low.startsWith("not reproduced") ? "bad" : "skip";
   return `<span class="pill sq retest-${k}">${esc(s)}</span>`;
 };
+// The oracle verdict from replaying the finding's proving request: verified / not verified / unverified.
+const verifyStatus = (verify_json) => {
+  if (!verify_json) return "unverified";
+  try { return JSON.parse(verify_json).status || "unverified"; } catch { return "unverified"; }
+};
+const verifyPill = (verify_json) => {
+  const s = verifyStatus(verify_json);
+  const k = s === "verified" ? "ok" : s === "refuted" ? "bad" : "skip";
+  const label = s === "verified" ? "✓ verified" : s === "refuted" ? "✗ not verified" : "unverified";
+  return `<span class="pill sq retest-${k}" title="oracle replay verdict">${label}</span>`;
+};
 
 function sessionTotals(rows) {
   const live = rows.filter((s) => s.status === "running").length;
@@ -1335,6 +1346,7 @@ function renderOverview(b) {
     el.innerHTML = r.rows.length ? `<table class="tbl"><tbody>${r.rows.map((f) => `
       <tr class="row" data-id="${esc(f.id)}" tabindex="0"><td style="width:1%">${sevPill(f.severity)}</td>
         <td class="cell-clip"><span title="${esc(f.detail)}">${esc(f.detail)}</span></td>
+        <td class="right nowrap">${verifyPill(f.verify_json)}</td>
         <td class="right nowrap muted">${rel(f.created_at)}</td></tr>`).join("")}</tbody></table>`
       : `<p class="muted" style="padding:16px">Nothing proven yet.</p>`;
     el.querySelectorAll("tr.row").forEach((tr) => {
@@ -1485,6 +1497,10 @@ function describe(e) {
   if (t === "hypothesis.update") return ["hyp", `Hypothesis ${p.status ? `marked <b>${esc(p.status)}</b>` : "updated"}`];
   if (t === "finding.record") return ["finding", `Finding recorded${p.severity ? ` · <b>${esc(p.severity)}</b>` : ""}${p.exchanges ? ` <span class="muted">· ${plural(p.exchanges, "exchange")} as evidence</span>` : ""}`];
   if (t === "finding.retest") return [p.reproduced ? "finding" : "warn", p.reproduced ? `Retest: <b>reproduced</b> <span class="muted">· replayed the proving request, still ${esc(String(p.new))}</span>` : `Retest: <b>NOT reproduced</b> <span class="muted">· was ${esc(String(p.old ?? "?"))}, now ${esc(String(p.new ?? "no status"))} — recheck</span>`];
+  if (t === "finding.verify") return [p.status === "verified" ? "finding" : p.status === "refuted" ? "warn" : "muted",
+    p.status === "verified" ? `Verified <b>✓</b> <span class="muted">· oracle held on a fresh request (${esc(String(p.replayed ?? "?"))})</span>`
+    : p.status === "refuted" ? `<b>NOT verified</b> <span class="muted">· oracle failed on replay — recheck</span>`
+    : `Verify: <b>unverified</b> <span class="muted">· ${esc(String(p.oracle || "no oracle"))}</span>`];
   if (t === "skill.loaded") return ["tool", `Loaded skill <b>${esc(p.id || "")}</b>${p.title ? ` <span class="muted">· ${esc(p.title)}</span>` : ""}`];
   if (t === "skill.miss") return ["warn", `Asked for a skill that doesn't exist: <b>${esc(p.query || "")}</b> <span class="muted">· logged to the backlog</span>`];
   if (t === "http.exchange") return ["tool", `<b>${esc(p.method || "HTTP")}</b> <span class="mono">${esc(short(p.url || "", 160))}</span> → <b>${esc(p.status ?? "no answer")}</b>${p.ms != null ? ` <span class="muted">${num(p.ms)} ms · kept as evidence</span>` : ""}`];
@@ -1499,6 +1515,7 @@ function describe(e) {
   if (t === "intent.add") return ["sub", `Frontier · added intent <b>${esc(short(p.title || "", 140))}</b>`];
   if (t === "intent.close") return ["ok", `Frontier · intent ${p.result === "refuted" ? "refuted" : "done"}`];
   if (t === "spec.ingest") return ["tool", `Ingested ${esc(p.kind || "")} spec · <b>${num(p.endpoints || 0)}</b> endpoint(s), ${num(p.objects || 0)} IDOR object(s) → frontier`];
+  if (t === "probe.paths") return ["tool", `Probed <b>${num(p.sent || 0)}</b> known paths on <span class="mono">${esc(short(p.base || "", 120))}</span> · <b>${num(p.hits || 0)}</b> exist`];
   if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
@@ -1524,6 +1541,7 @@ function describe(e) {
   if (t === "guard.coverage" && p.kind === "scope") return ["warn", `<b>Said DONE but ${num(p.gap || 0)} in-scope ${p.gap === 1 ? "domain has" : "domains have"} no target</b> — sent it back to cover the rest of the scope`];
   if (t === "guard.coverage" && p.kind === "credentials") return ["warn", `<b>Said DONE with apps only tested unauthenticated</b> — sent it back to exhaust the pre-auth surface and record what credentials it needs`];
   if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
+  if (t === "guard.verify") return ["warn", `<b>Said DONE with ${num(p.unverified || 0)} finding(s) unverified</b> — sent it back to verify each against the oracle`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
   if (t === "guard.frontier") return ["warn", `<b>Said DONE with ${num(p.open || 0)} concrete ${p.open === 1 ? "lead" : "leads"} still open</b> — sent it back to work the per-endpoint frontier before finishing`];
   if (t === "guard.permission") return ["warn", `<b>Wanted approval</b> for ${esc(p.action || "an action")}${p.resources?.length ? ` on <span class="mono">${esc(short(p.resources.join(", "), 160))}</span>` : ""} — refused automatically; nobody is there to approve during a run`];

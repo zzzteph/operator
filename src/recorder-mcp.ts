@@ -22,6 +22,8 @@ import {
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
 import { ingest } from "./spec.ts";
+import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
+import { KNOWN_PATHS } from "./wordlist.ts";
 
 // How an app's auth posture reads on the board, and in the credentials-gap callout.
 const AUTH_LABEL: Record<string, string> = {
@@ -44,6 +46,41 @@ const NEEDS_EVIDENCE =
   "operator_http_request and pass the returned id in exchange_ids (best: operator keeps the exact request and " +
   "response). If it isn't HTTP (an open service, a leaked file), give the exact command you ran in `command` " +
   "and its verbatim output in `output`. A description of a request or a summary of a response is not evidence.";
+
+/** Replay a finding's proving exchange and judge it against the oracle; store the verdict. Returns a human line.
+ *  Shared by finding_record (inline, at record time) and verify_finding (an already-recorded finding). */
+async function runVerify(id: string, citedIds: string[], spec: VerifySpec, nonHttp: boolean): Promise<string> {
+  try {
+    const exId = (spec.exchangeId && citedIds.includes(spec.exchangeId)) ? spec.exchangeId : citedIds[0];
+    const ex = exId ? store.getExchanges(SESSION!, [exId])[0] : undefined;
+    if (!ex) {
+      store.setFindingVerify(id, judge({ method: "", originalStatus: null, spec, replay: null, reason: nonHttp ? "non-HTTP evidence — not replayable" : "no cited exchange to replay" }));
+      return "";
+    }
+    const m = String(ex.method || "GET").toUpperCase();
+    const can = replayable(m, spec);
+    if (!inScope(ex.url, scopeNow())) {
+      store.setFindingVerify(id, judge({ method: m, originalStatus: ex.status, spec, replay: null, reason: "proving request is now out of scope" }));
+      return " (unverified — out of scope)";
+    }
+    if (!can.ok) {
+      store.setFindingVerify(id, judge({ method: m, originalStatus: ex.status, spec, replay: null, reason: can.reason }));
+      return ` (unverified — ${can.reason})`;
+    }
+    let rawReq = RAW_REQ.test(ex.request || "") ? ex.request : undefined;
+    if (spec.stripAuth && rawReq) rawReq = stripAuthHeaders(rawReq);
+    const replay = await sendHttp({ url: ex.url, method: m, raw: rawReq, timeoutMs: 15000 });
+    const v = judge({ method: m, originalStatus: ex.status, spec, replay: { status: replay.status, body: replay.response } });
+    store.setFindingVerify(id, v);
+    store.logEvent(SESSION!, "finding.verify", { id, status: v.status, oracle: v.oracle, replayed: replay.status ?? null }, "verify_finding");
+    return v.status === "verified" ? ` VERIFIED — ${v.detail}.`
+      : v.status === "refuted" ? ` NOT VERIFIED — ${v.detail}. Recheck before relying on it.`
+      : ` unverified — ${v.detail}.`;
+  } catch (e: any) {
+    try { store.setFindingVerify(id, judge({ method: "", originalStatus: null, spec, replay: null, reason: `replay error: ${String(e?.message ?? e).slice(0, 120)}` })); } catch { /* ignore */ }
+    return " (verify failed to run)";
+  }
+}
 
 const server = new McpServer({ name: "operator-recorder", version: "0.1.0" });
 
@@ -107,7 +144,10 @@ server.registerTool("finding_record", {
   description: "Record a vulnerability you have confirmed, with evidence someone else can check. Cite the " +
     "operator_http_request exchanges that show it (exchange_ids), say what an attacker gets (impact), and give " +
     "numbered steps to reproduce. For non-HTTP issues give the exact command and its verbatim output instead. " +
-    "Findings without such evidence are refused. Link it to the hypothesis it confirms.",
+    "Findings without such evidence are refused. Link it to the hypothesis it confirms. " +
+    "ALWAYS pass `verify` with an oracle: operator replays the proving request and only a finding whose oracle " +
+    "holds on that fresh request counts as VERIFIED — that is the number people trust, so give a marker (verify.expect) " +
+    "that proves the bug (an SSTI result like 49, a leaked secret or file content, a value from another user's record).",
   inputSchema: {
     severity: z.enum(["info", "low", "medium", "high", "critical"]),
     detail: z.string().describe("What is wrong, where: the endpoint, parameter and the flaw"),
@@ -119,8 +159,15 @@ server.registerTool("finding_record", {
     output: z.string().optional().describe("Non-HTTP evidence: its verbatim output"),
     request: z.string().optional().describe("Only if you could not use operator_http_request: the raw HTTP request as sent"),
     response: z.string().optional().describe("…and the raw HTTP response as received, status line first"),
+    verify: z.object({
+      exchange_id: z.string().optional().describe("Which cited exchange proves it (default: the first)"),
+      expect: z.string().optional().describe("A string that MUST appear in the replay response — the marker that proves the bug"),
+      absent: z.string().optional().describe("A string that must NOT appear (e.g. a login prompt, for an auth bypass)"),
+      status: z.number().optional().describe("The exact status the replay must return"),
+      strip_auth: z.boolean().optional().describe("Replay with Authorization/Cookie/API-key headers removed, to prove it works unauthenticated"),
+    }).optional().describe("The oracle operator replays to verify the finding. Strongly recommended on every finding."),
   },
-}, async ({ severity, detail, hypothesis_id, exchange_ids, impact, reproduce, command, output, request, response }) => {
+}, async ({ severity, detail, hypothesis_id, exchange_ids, impact, reproduce, command, output, request, response, verify }) => {
   const ids = [...new Set(exchange_ids ?? [])];
   if (ids.length) {
     const found = new Set(store.getExchanges(SESSION!, ids).map((x) => x.id));
@@ -137,33 +184,13 @@ server.registerTool("finding_record", {
     exchangeIds: ids, impact, reproduce, command, output,
     request: rawHttp ? request : undefined, response: rawHttp ? response : undefined });
   store.logEvent(SESSION!, "finding.record", { id, severity, exchanges: ids.length }, "finding_record");
-  // Retest (borrowed from artex's retester, kept cheap): replay the first cited exchange once and
-  // check it still triggers, so a flaky or already-patched finding is flagged before anyone relies
-  // on it. Only safe (idempotent) GET/HEAD requests are replayed; state-changing ones are skipped.
-  let retestMsg = "";
-  try {
-    const first = ids.length ? store.getExchanges(SESSION!, [ids[0]!])[0] : undefined;
-    if (first) {
-      const m = String(first.method || "").toUpperCase();
-      if (m !== "GET" && m !== "HEAD") {
-        store.setFindingRetest(id, `skipped — ${m || "the request"} is state-changing`);
-        retestMsg = ` (retest skipped: ${m || "request"} is state-changing.)`;
-      } else if (!inScope(first.url, scopeNow())) {
-        store.setFindingRetest(id, "skipped — now out of scope");
-      } else {
-        const rawReq = /^[A-Z]+ \S+ HTTP\/\d/.test(first.request || "") ? first.request : undefined;
-        const replay = await sendHttp({ url: first.url, method: m, raw: rawReq, timeoutMs: 15000 });
-        const same = replay.status != null && replay.status === first.status;
-        const text = same ? `reproduced (${replay.status} again)` : `NOT reproduced (was ${first.status ?? "?"}, now ${replay.status ?? "no status"})`;
-        store.setFindingRetest(id, text);
-        store.logEvent(SESSION!, "finding.retest", { id, reproduced: same, old: first.status ?? null, new: replay.status ?? null }, "finding_record");
-        retestMsg = same ? ` Retest: ${text}.` : ` Retest: ${text} — recheck this before relying on it.`;
-      }
-    }
-  } catch (e: any) {
-    try { store.setFindingRetest(id, `could not verify: ${String(e?.message ?? e).slice(0, 120)}`); } catch { /* ignore */ }
-  }
-  return ok(id + retestMsg);
+  // Verification: replay the proving request and judge it against the oracle the agent gave. A finding is
+  // VERIFIED only when a strong oracle actually held on the fresh request; a bare status echo is "unverified",
+  // so the precision number never counts a guess. Non-HTTP (command) findings stay unverified.
+  const spec: VerifySpec = { exchangeId: verify?.exchange_id, expect: verify?.expect, absent: verify?.absent, status: verify?.status, stripAuth: verify?.strip_auth };
+  const verifyMsg = await runVerify(id, ids, spec, cmdOut && !ids.length);
+  const hint = !verify && ids.length ? " Tip: pass `verify` with a marker (verify.expect) so this counts as VERIFIED." : "";
+  return ok(id + verifyMsg + hint);
 });
 
 server.registerTool("chain_record", {
@@ -178,6 +205,28 @@ server.registerTool("chain_record", {
   const id = store.recordChain({ sessionId: SESSION!, hypothesisIds: hypothesis_ids, steps, impact });
   store.logEvent(SESSION!, "chain.record", { id }, "chain_record");
   return ok(id);
+});
+
+server.registerTool("verify_finding", {
+  title: "Verify a finding you already recorded",
+  description: "Replay a recorded finding's proving request and check an oracle so it counts as VERIFIED — the " +
+    "number people trust. Give the finding id and a marker (expect) that proves the bug, or absent/status. Use " +
+    "strip_auth to prove it works with no credentials. Verify every finding; unverified ones don't count toward precision.",
+  inputSchema: {
+    finding_id: z.string(),
+    expect: z.string().optional().describe("A string that MUST appear in the replay response — the marker that proves the bug"),
+    absent: z.string().optional().describe("A string that must NOT appear (e.g. a login prompt)"),
+    status: z.number().optional().describe("The exact status the replay must return"),
+    exchange_id: z.string().optional().describe("Which cited exchange to replay (default: the first)"),
+    strip_auth: z.boolean().optional().describe("Replay with Authorization/Cookie/API-key headers removed"),
+  },
+}, async ({ finding_id, expect, absent, status, exchange_id, strip_auth }) => {
+  const f = store.getFindingRow(finding_id);
+  if (!f || f.session_id !== SESSION) return refuse(`unknown finding ${finding_id} in this session.`);
+  let cited: string[] = []; try { cited = JSON.parse(f.exchange_ids_json || "[]"); } catch { /* none */ }
+  if (!cited.length) return refuse(`finding ${finding_id} cites no operator_http_request exchange to replay. Re-record it citing the proving exchange, or it stays unverified.`);
+  const msg = await runVerify(finding_id, cited, { exchangeId: exchange_id, expect, absent, status, stripAuth: strip_auth }, false);
+  return ok(`${finding_id}${msg || " — verdict recorded"}`);
 });
 
 server.registerTool("screenshot_attach", {
@@ -209,6 +258,43 @@ server.registerTool("asset_record", {
   const n = store.recordAssets(SESSION!, assets);
   store.logEvent(SESSION!, "asset.record", { count: n }, "asset_record");
   return ok(`recorded ${n} assets`);
+});
+
+server.registerTool("probe_paths", {
+  title: "Probe known unlinked paths",
+  description: "Content discovery: try a built-in list of high-signal unlinked paths (admin areas, API " +
+    "specs/docs, source-control and backup artifacts, config/secret files, common endpoints) against an " +
+    "in-scope base URL and record what exists. Use it early on every target and again on any new host — it " +
+    "finds surface that is not linked from pages or declared in a spec. Returns the hits (status < 400, plus " +
+    "401/403 which mean 'exists but protected'). Pass `extra` to add your own guesses.",
+  inputSchema: {
+    base_url: z.string().describe("The target root, e.g. http://127.0.0.1:8000"),
+    extra: z.array(z.string()).optional().describe("Extra root-relative paths to try alongside the built-in list"),
+    max: z.number().min(1).max(400).optional().describe("Cap on requests (default: the whole list)"),
+  },
+}, async ({ base_url, extra, max }) => {
+  const root = base_url.replace(/\/+$/, "");
+  if (!inScope(root + "/", scopeNow())) return refuse(`${base_url} is out of scope. Check operator_scope_get.`);
+  const paths = [...new Set([...KNOWN_PATHS, ...(extra ?? [])])].slice(0, max ?? 999);
+  const hits: { path: string; status: number; bytes: number; note: string }[] = [];
+  let sent = 0;
+  for (const p of paths) {
+    const url = root + (p.startsWith("/") ? p : "/" + p);
+    if (!inScope(url, scopeNow())) continue;
+    try {
+      const x = await sendHttp({ url, method: "GET", timeoutMs: 8000 });
+      sent++;
+      const s = x.status ?? 0;
+      if (s && s < 400) hits.push({ path: p, status: s, bytes: x.bytes, note: s >= 300 ? "redirect" : "ok" });
+      else if (s === 401 || s === 403) hits.push({ path: p, status: s, bytes: x.bytes, note: "exists but protected" });
+    } catch { /* host down / timeout — skip this path */ }
+  }
+  if (hits.length) store.recordAssets(SESSION!, hits.map((h) => ({ kind: "url", value: root + h.path, meta: { status: h.status, via: "probe_paths" } })));
+  store.logEvent(SESSION!, "probe.paths", { base: root, sent, hits: hits.length }, "probe_paths");
+  if (!hits.length) return ok(`probed ${sent} paths on ${root}; nothing unlinked turned up (all 404/empty).`);
+  hits.sort((a, b) => a.status - b.status || a.path.localeCompare(b.path));
+  const lines = hits.map((h) => `  ${String(h.status).padStart(3)}  ${h.path}  (${fmtBytes(h.bytes)})${h.note === "ok" ? "" : " — " + h.note}`).join("\n");
+  return ok(`probed ${sent} paths on ${root}, ${hits.length} exist:\n${lines}\n\nPull any API spec with operator_ingest_spec, open admin/debug pages, and test each hit as a lead.`);
 });
 
 // The operator can edit scope while a run is going. The briefing only carries the
@@ -528,7 +614,7 @@ server.registerTool("skill", {
   }
   const s = store.resolveSkillFor(query);
   if (!s) {
-    // Log the miss — the evidence-backed backlog of skills worth adding (artex's skill-gap idea).
+    // Log the miss — the evidence-backed backlog of skills worth adding (a skill-gap backlog).
     store.recordSkillMiss(SESSION!, query);
     store.logEvent(SESSION!, "skill.miss", { query: query.slice(0, 128) }, "skill");
     const near = store.matchedSkills(query).map((x) => x.id);

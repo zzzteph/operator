@@ -137,14 +137,23 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `  • operator_browser_map to open a web app in a real browser and see what curl cannot — the API calls its JS`,
     `    actually fires, its forms, routes and object ids, with a screenshot of each page. Use it before you test any`,
     `    web app, and ALWAYS for a single-page app, so you test the real surface and not an empty shell.`,
+    `  • operator_probe_paths to content-discover a target's UNLINKED surface: a built-in list of admin areas, API`,
+    `    specs/docs, source-control and backup artifacts, config/secret files and common endpoints. Run it early on`,
+    `    every target (and on any new host) — it turns up pages and specs that are neither linked nor in the UI, and`,
+    `    its hits feed straight into operator_ingest_spec and your frontier.`,
     `  • operator_finding_record for anything you confirm, linked to its hypothesis, citing those exchange ids, with`,
     `    numbered steps to reproduce and a measured impact — the attacker's result as a number with its denominator`,
     `    ("3 of 20 payloads returned another tenant's rows; 17 rejected", "commands run: 2, output returned: yes") and`,
     `    what the defence stopped; if no number is possible, say what you tried and why it can't be measured. A finding`,
     `    without real evidence is refused; for something that isn't HTTP, give the exact command and its output instead.`,
-    `    operator replays the first cited GET/HEAD request once and tells you whether it still triggers — if it reports`,
-    `    NOT reproduced, the finding is flaky or already patched, so recheck it before you rely on it.`,
-    `  • operator_chain_record when several findings combine into a bigger impact.`,
+    `    ALWAYS pass \`verify\` with an oracle: operator replays the proving request and marks the finding VERIFIED only`,
+    `    when the oracle holds on that fresh request. Put a marker in verify.expect that proves the bug — an SSTI result`,
+    `    like 49, a leaked secret, a file's contents, a value from another user's record — or use verify.absent (a string`,
+    `    that must be gone, like a login prompt) / verify.status; set verify.strip_auth to prove it works with no`,
+    `    credentials. A bare status echo is NOT verification. Verified findings are the ones people trust — verify every one.`,
+    `  • operator_verify_finding to verify a finding you already recorded (same oracle: expect/absent/status, strip_auth) —`,
+    `    for when you record first and prove after, or when the finish check reports findings still unverified.`,
+    `  • operator_chain_record when several findings combine into a bigger impact — build a chain from VERIFIED findings.`,
     `  • operator_asset_record (batched) for endpoints/hosts/urls you discover.`,
     `  • operator_screenshot_attach for browser evidence (drive chromium yourself; save a PNG, attach its path).`,
     `  • operator_scope_get to read the current scope (it can change mid-run).`,
@@ -169,8 +178,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `HOW THIS RUN IS STRUCTURED — operator keeps a coverage board so you never lose the thread on a large scope.`,
     `Work in three phases, and call operator_plan_get whenever you are deciding what to do next: it is your to-do`,
     `list and your external memory, so pull it rather than trying to hold the whole picture in your head.`,
-    `  1. RECON. Enumerate the surface (the discovery steps above), and record each recon check on target "recon"`,
-    `     with operator_coverage_record: ${plan.RECON_KEYS.join(", ")}. A clean discovery result (subdomains,`,
+    `  1. RECON. Enumerate the surface (the discovery steps above) — run operator_probe_paths on each live app to`,
+    `     catch unlinked admin pages, API specs and source/backup artifacts — and record each recon check on target`,
+    `     "recon" with operator_coverage_record: ${plan.RECON_KEYS.join(", ")}. A clean discovery result (subdomains,`,
     `     route_discovery, wayback, js_secrets…) must say what you enumerated and how many — e.g. "ffuf: 4714 paths,`,
     `     3 found" — not a bare "nothing found". Then group the live in-scope apps into targets with`,
     `     operator_target_add — one per application or per cluster of identical apps, NOT one per raw host (a whole`,
@@ -198,6 +208,13 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `This checklist is a floor, not a script: the minimum you must examine and prove you examined, never the limit`,
     `of what to try — keep driving your own strongest leads in parallel. The run will not end while a target has`,
     `uncovered classes, so when one genuinely does not apply, mark it na with a reason instead of leaving it blank.`,
+    ``,
+    `Some targets are more than one service. When an app sits behind an edge/proxy, or fetches a URL for you (import`,
+    `by URL, a webhook, an avatar/logo fetch, a PDF/preview renderer), treat it as two tiers: test the raw request`,
+    `itself with operator_http_request \`raw\` for header/path smuggling, and use the fetch primitive as a way to reach`,
+    `internal-only services (127.0.0.1, link-local, the origin behind the proxy, metadata endpoints). When you reach`,
+    `an internal service that way, register it as its own target with operator_target_add and probe it — its data and`,
+    `endpoints are in scope through the SSRF even though you can't hit them directly.`,
     ``,
     `Before you record a finding, turn on yourself and try to break the claim. The proof has to show the attacker's`,
     `goal actually reached, end to end — data really returned, a command really run with its output, another user's`,
@@ -458,6 +475,7 @@ export const FINISH_GATE_MAX = 3; // times a DONE is pushed back while hypothese
 export const COVERAGE_STALL_MAX = 3; // consecutive DONEs with NO new coverage before the coverage gate lets the run end anyway
 export const FRONTIER_GATE_MAX = 4; // times a DONE is pushed back while concrete per-endpoint/object intents are still open
 export const FRONTIER_MIN_OPEN = 3; // don't hold the finish for fewer than this many open concrete leads
+export const VERIFY_GATE_MAX = 2;   // times a DONE is pushed back while recorded findings are still unverified by the oracle
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
 export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
@@ -472,6 +490,19 @@ export function unfinishedNudge(count: number, titles: string[]): string {
     `one now: either test the application to a result and operator_hypothesis_update it to confirmed or refuted with ` +
     `evidence, or — if you are deliberately not pursuing it — update it to abandoned with a one-line reason (for a ` +
     `login-gated app with no credentials, that reason is "needs credentials"). Reply DONE again only once none are left proposed.`;
+}
+
+// The verify gate sends this when the agent says DONE while recorded findings have not been run
+// through the oracle. Verified findings are the ones people trust, so it pushes precision up before
+// the run ends. Capped by VERIFY_GATE_MAX so a run always terminates.
+export function verifyNudge(count: number, items: { id: string; detail: string }[]): string {
+  const list = items.slice(0, 8).map((f) => `  - ${f.id}: ${f.detail}`).join("\n");
+  const more = count > items.length ? `\n  …and ${count - items.length} more` : "";
+  return `operator: you called this done, but ${count} recorded finding(s) are UNVERIFIED — the oracle has not ` +
+    `confirmed them on a fresh request, so they don't count toward precision:\n${list}${more}\nFor each, call ` +
+    `operator_verify_finding with a marker that proves the bug (verify.expect — an SSTI result like 49, a leaked ` +
+    `secret or file content, a value from another user's record; use strip_auth to prove it works unauthenticated). ` +
+    `If a finding can't be verified, fix or drop it. Reply DONE again once every finding is verified or removed.`;
 }
 
 // The coverage gate sends this when the agent says DONE while the checklist is not covered. It
@@ -530,6 +561,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let ended = false;
   let finishBlocks = 0;      // times the finish-gate has pushed a DONE back for untested hypotheses
   let frontierBlocks = 0;    // times the frontier-gate has pushed a DONE back for open concrete leads
+  let verifyBlocks = 0;      // times the verify-gate has pushed a DONE back for unverified findings
   let correlationNudged = false; // the coverage gate has pushed once toward the correlation pass
   let credsNudged = false;       // the coverage gate has pushed once to surface the auth-wall creds gap
   let covStall = 0, lastCovSig = ""; // consecutive DONEs with no new coverage → eventually let it end
@@ -599,6 +631,21 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
         waiting = false; clearTimeout(wakeTimer);
         store.logEvent(id, "guard.unfinished", { proposed: open.count });
         act.resume(rootSession, unfinishedNudge(open.count, open.titles));
+        return;
+      }
+    }
+    // Verify gate: collapse duplicate findings, then don't finish while recorded findings are still
+    // unverified by the oracle — send the agent to verify each so precision is high. Capped
+    // (VERIFY_GATE_MAX) so the run always terminates; only when there's a way to resume (unattended).
+    try { store.correlateFindings(id); } catch {}
+    if (act?.resume && verifyBlocks < VERIFY_GATE_MAX) {
+      let unv: { count: number; items: { id: string; detail: string }[] } | undefined;
+      try { unv = store.openUnverified(id); } catch {}
+      if (unv && unv.count > 0) {
+        verifyBlocks++;
+        waiting = false; clearTimeout(wakeTimer);
+        store.logEvent(id, "guard.verify", { unverified: unv.count, pushed: verifyBlocks });
+        act.resume(rootSession, verifyNudge(unv.count, unv.items));
         return;
       }
     }

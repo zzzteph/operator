@@ -4,7 +4,7 @@
  * IDOR-candidate objects for id-bearing paths and args. This is the fact-grained attack surface
  * that lets the frontier mint a concrete intent PER ENDPOINT × class instead of one generic
  * "cover injection" per target — the gap the Boxcutter runs exposed (the agent held the schema
- * and still tested only a handful of operations). ARTEX-style fact ingestion, adapted.
+ * and still tested only a handful of operations). Fact-grained spec ingestion.
  *
  * Pure: JSON in, { features, objects } out. No DB, no I/O, no network. The shapes are structurally
  * AppFeature / AppObject (store.setAppMap merges them), but we don't import store so this stays

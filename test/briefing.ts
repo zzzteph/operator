@@ -1,4 +1,4 @@
-// The briefing must carry the pentest doctrine ported from artex: breadth-then-focus, a measured
+// The briefing must carry the pentest doctrine: breadth-then-focus, a measured
 // impact on findings, and an adversarial self-check before recording one. Run:
 //   OPERATOR_DB=<scratch>/x.db bun run test/briefing.ts
 import { briefing, childBrief, TOOL_OUTPUT_LIMITS } from "../src/orchestrator";

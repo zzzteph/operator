@@ -144,7 +144,7 @@ function migrate(d: Database) {
     PRIMARY KEY (session_id, target_id, class)
   );
   CREATE INDEX IF NOT EXISTS idx_target_session ON targets(session_id, created_at);
-  -- Intent frontier: the exploration graph (artex's planner/worker loop, adapted for the one
+  -- Intent frontier: the exploration graph (a planner/worker loop, adapted for the one
   -- agent). Each intent is a concrete uncovered direction to test — "IDOR on orders#1001", "SSRF
   -- in the webhook feature" — derived from the asset/app map (source 'planner') or discovered by
   -- the agent mid-run (source 'agent'). Status open|active|done|refuted. The agent pulls the top
@@ -168,7 +168,7 @@ function migrate(d: Database) {
     classes_json TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1, builtin INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
   );
-  -- Skill misses: a skill the agent asked for that didn't exist (artex's skill-gap idea). The
+  -- Skill misses: a skill the agent asked for that didn't exist (a skill-gap backlog). The
   -- evidence-backed backlog of skills worth adding.
   CREATE TABLE IF NOT EXISTS skill_misses (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, query TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -183,7 +183,10 @@ function migrate(d: Database) {
   // Intents gained a scope (concrete endpoint/object direction vs. a generic class intent).
   try { d.exec("ALTER TABLE intents ADD COLUMN scope TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
   // Findings carry their evidence: exchanges operator captured, or a command and its output.
-  for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT", "retest TEXT"]) {
+  for (const col of ["exchange_ids_json TEXT NOT NULL DEFAULT '[]'", "impact TEXT", "reproduce TEXT", "command TEXT", "output TEXT", "retest TEXT",
+                     // verify_json: the oracle verdict (verified/refuted/unverified) from replaying the proving request.
+                     // dup_of: set by the correlation pass to the canonical finding this one duplicates.
+                     "verify_json TEXT", "dup_of TEXT"]) {
     try { d.exec(`ALTER TABLE findings ADD COLUMN ${col}`); } catch { /* already present */ }
   }
   // A target is an application, not just a host cluster: track whether we got into it (auth_state) and
@@ -560,6 +563,100 @@ export function recordFinding(f: {
 export function setFindingRetest(id: string, result: string): void {
   open().query(`UPDATE findings SET retest=? WHERE id=?`).run(result, id);
 }
+/** Store the oracle verdict (verified/refuted/unverified) from the verification replay. */
+export function setFindingVerify(id: string, v: { status: string; oracle: string; detail: string; replayedStatus: number | null; at: number }): void {
+  open().query(`UPDATE findings SET verify_json=?, retest=? WHERE id=?`)
+    .run(JSON.stringify(v), `${v.status}: ${v.detail}`.slice(0, 300), id);
+}
+
+// ---- correlation: collapse findings that describe the same bug on the same endpoint+class ----
+const CLASS_WORDS: [RegExp, string][] = [
+  [/sql\s*inj|union[- ]?based|sqli/i, "sqli"], [/nosql|mongo|\$where|\$ne\b/i, "nosql"],
+  [/\bssti|template injection|nunjucks|jinja|freemarker|\bejs\b|pug\b/i, "ssti"],
+  [/\bxss|cross[- ]site script|dom[- ]?based|reflected script/i, "xss"],
+  [/command inj|\brce\b|remote code|arbitrary command|code injection|eval\(|deserial/i, "rce"],
+  [/\bssrf|server[- ]side request/i, "ssrf"], [/\bxxe|xml external/i, "xxe"],
+  [/\bidor\b|\bbola\b|object[- ]level|ownership|access another|other users?'/i, "idor"],
+  [/\bbfla\b|function[- ]level|privilege escalat|become (an )?admin|role/i, "privesc"],
+  [/\bjwt\b|hs256|alg[: ]*none|token forg|signing secret/i, "jwt"],
+  [/path travers|directory travers|\.\.\/|arbitrary file read|lfi\b/i, "traversal"],
+  [/mass[- ]assign|overposting/i, "mass-assign"], [/open redirect/i, "redirect"],
+  [/\bcors\b/i, "cors"], [/secret|api[- ]?key|credential|hardcoded|exposed .*\.(db|sql|git)/i, "disclosure"],
+  [/unrestricted .*upload|file upload/i, "upload"], [/business logic|price|refund|race|toctou/i, "logic"],
+  [/password reset|reset[- ]?poison/i, "reset"],
+];
+function classOf(text: string): string {
+  for (const [re, w] of CLASS_WORDS) if (re.test(text)) return w;
+  return "other";
+}
+const ENDPOINT_IN_TEXT = /\b(GET|POST|PUT|PATCH|DELETE|GRAPHQL|OPTIONS|HEAD)\s+(\/[^\s"'`),;]*|query \w+|mutation \w+)/i;
+function endpointOf(text: string): string {
+  const m = ENDPOINT_IN_TEXT.exec(text || "");
+  if (!m) return "";
+  // normalise numeric / uuid path segments so /orders/8 and /orders/9 share a signature
+  const path = (m[2] || "").replace(/\/\d+/g, "/:id").replace(/\/[0-9a-f-]{16,}/gi, "/:id");
+  return `${m[1]!.toUpperCase()} ${path}`;
+}
+/** Signature used to merge duplicate findings: class + normalised endpoint. Empty endpoint → no merge. */
+export function findingSignature(f: { detail?: string | null; reproduce?: string | null }): string {
+  const text = `${f.detail ?? ""} ${f.reproduce ?? ""}`;
+  const ep = endpointOf(text);
+  return ep ? `${classOf(text)}|${ep}` : "";
+}
+const SEV_ORDER: Record<string, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
+/** Mark findings that share a (class+endpoint) signature as duplicates of one canonical finding
+ *  (highest severity, then earliest). Idempotent. Returns the number of unique findings left. */
+export function correlateFindings(sessionId: string): { unique: number; merged: number } {
+  const d = open();
+  const rows = d.query(`SELECT id, severity, detail, reproduce, created_at FROM findings WHERE session_id=?`).all(sessionId) as
+    { id: string; severity: string; detail: string; reproduce: string | null; created_at: number }[];
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const sig = findingSignature(r);
+    if (!sig) continue;
+    (groups.get(sig) ?? groups.set(sig, []).get(sig)!).push(r);
+  }
+  let merged = 0;
+  const tx = d.transaction(() => {
+    for (const g of groups.values()) {
+      if (g.length < 2) { if (g[0]) d.query(`UPDATE findings SET dup_of=NULL WHERE id=?`).run(g[0].id); continue; }
+      const canon = [...g].sort((a, b) => (SEV_ORDER[b.severity] ?? 0) - (SEV_ORDER[a.severity] ?? 0) || a.created_at - b.created_at)[0]!;
+      for (const r of g) {
+        if (r.id === canon.id) d.query(`UPDATE findings SET dup_of=NULL WHERE id=?`).run(r.id);
+        else { d.query(`UPDATE findings SET dup_of=? WHERE id=?`).run(canon.id, r.id); merged++; }
+      }
+    }
+  });
+  tx();
+  const unique = (d.query(`SELECT COUNT(*) n FROM findings WHERE session_id=? AND dup_of IS NULL`).get(sessionId) as { n: number }).n;
+  return { unique, merged };
+}
+/** One finding row by id (for the verify-an-existing-finding tool). */
+export function getFindingRow(id: string): Record<string, any> | null {
+  return (open().query(`SELECT * FROM findings WHERE id=?`).get(id) as any) ?? null;
+}
+/** Findings that have never been through the oracle (status 'unverified' or no verdict yet),
+ *  for the finish-gate's verify nudge. Excludes duplicates and already-refuted ones. */
+export function openUnverified(sessionId: string): { count: number; items: { id: string; detail: string }[] } {
+  const rows = open().query(`SELECT id, detail, verify_json FROM findings WHERE session_id=? AND dup_of IS NULL`).all(sessionId) as
+    { id: string; detail: string; verify_json: string | null }[];
+  const items = rows
+    .filter((r) => { let s = "unverified"; try { if (r.verify_json) s = JSON.parse(r.verify_json).status; } catch { /* keep */ } return s === "unverified"; })
+    .map((r) => ({ id: r.id, detail: (r.detail || "").split("\n")[0].slice(0, 80) }));
+  return { count: items.length, items: items.slice(0, 8) };
+}
+/** Verification roll-up for the session: how many findings are verified / refuted / unverified. */
+export function verifyStats(sessionId: string): { verified: number; refuted: number; unverified: number; total: number } {
+  const d = open();
+  const rows = d.query(`SELECT verify_json FROM findings WHERE session_id=? AND dup_of IS NULL`).all(sessionId) as { verify_json: string | null }[];
+  let verified = 0, refuted = 0, unverified = 0;
+  for (const r of rows) {
+    let s = "unverified";
+    if (r.verify_json) { try { s = JSON.parse(r.verify_json).status || "unverified"; } catch { /* keep */ } }
+    if (s === "verified") verified++; else if (s === "refuted") refuted++; else unverified++;
+  }
+  return { verified, refuted, unverified, total: rows.length };
+}
 
 export interface ExchangeRow {
   id: string; session_id: string; method: string; url: string; status: number | null; request: string; response: string;
@@ -742,6 +839,8 @@ export function counts(sessionId: string) {
     assetsByKind: grp(`SELECT kind k, COUNT(*) n FROM assets WHERE session_id=? GROUP BY kind`),
     hypotheses: one(`SELECT COUNT(*) n FROM hypotheses WHERE session_id=?`),
     findings: one(`SELECT COUNT(*) n FROM findings WHERE session_id=?`),
+    uniqueFindings: one(`SELECT COUNT(*) n FROM findings WHERE session_id=? AND dup_of IS NULL`),
+    verify: verifyStats(sessionId),
     assets: one(`SELECT COUNT(*) n FROM assets WHERE session_id=?`),
     chains: one(`SELECT COUNT(*) n FROM chains WHERE session_id=?`),
     screenshots: one(`SELECT COUNT(*) n FROM screenshots WHERE session_id=?`),

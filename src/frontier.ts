@@ -1,5 +1,5 @@
 /**
- * frontier — the exploration-graph planner (pure). ARTEX's planner reads the graph and
+ * frontier — the exploration-graph planner (pure). The planner reads the graph and
  * dispatches intents only for UNCOVERED directions; operator has one agent, so instead we
  * derive a persisted frontier of concrete testing intents from the asset/app map and hand
  * the agent the top of it. This is the fix for the breadth-grind: a finite, ranked, concrete

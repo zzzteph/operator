@@ -2,10 +2,10 @@
  * plan — the coverage ledger's pure logic: the checklist of risk classes a run must
  * cover, and the gate that decides whether the run may finish or must keep going.
  *
- * Idea borrowed (simplified) from artex's coverage ledger / frontier gate: track every
+ * A coverage ledger / frontier gate (simplified): track every
  * surface against a fixed set of risk classes, record each — INCLUDING negative results,
  * so "no finding" is never confused with "not tested" — and refuse to end the run while
- * cells are still uncovered. Unlike artex there is no separate planner model or agent
+ * cells are still uncovered. There is no separate planner model or agent
  * swarm: operator keeps the ledger as external memory for the one OpenCode agent and a
  * single gate (finishGate's bigger sibling) keeps it moving to the next target.
  *
@@ -39,7 +39,7 @@ export function looksLikeAuthWall(evidence: string | undefined): boolean {
   return AUTH_WALL_RE.test(evidence ?? "");
 }
 
-// Recon checklist — the must-do discovery floor (artex "recon_surface"). Global, recorded
+// Recon checklist — the must-do discovery floor (the "recon_surface" phase). Global, recorded
 // once against the virtual target "recon".
 export const RECON_CLASSES: RiskClass[] = [
   { key: "subdomains", label: "Subdomain enumeration (passive + brute)" },
@@ -50,7 +50,7 @@ export const RECON_CLASSES: RiskClass[] = [
   { key: "cluster", label: "Fingerprint & group hosts into apps" },
 ];
 
-// Per-app checklist — the must-attempt classes for each registered target (artex "web_api"
+// Per-app checklist — the must-attempt classes for each registered target (the "web_api"
 // + "auth_access", merged). The agent still tests beyond these; this is the floor.
 export const APP_CLASSES: RiskClass[] = [
   { key: "route_discovery", label: "Route & content discovery" },
@@ -110,7 +110,7 @@ export function derivePhase(st: PlanState): Phase {
   return "correlation";
 }
 
-// ---- scope breadth (artex's frontier blind-spot veto, keyed on the scope's own domains) ----
+// ---- scope breadth (a frontier blind-spot veto, keyed on the scope's own domains) ----
 // The per-target checklist proves the registered targets are tested — but not that the targets
 // cover the whole scope. A big multi-domain scope where the agent registers targets for only a
 // few domains would otherwise finish "complete". So we also veto the finish while an in-scope
@@ -143,7 +143,7 @@ export function scopeGapOf(scopeDomains: string[], targets: { hosts?: string[] }
   return scopeDomains.filter((d) => !touched.has(d));
 }
 
-// ---- discovery-artifact rule (borrowed from artex, simplified) ----
+// ---- discovery-artifact rule (simplified) ----
 // A "clean" result on a discovery class must show WHAT was enumerated — a tool/wordlist and a
 // count — so a weak model can't mark discovery done after one probe. Deterministic, no model call.
 export const DISCOVERY_CLASSES = ["subdomains", "resolve_probe", "ports", "wayback", "js_secrets", "route_discovery"];
@@ -155,7 +155,7 @@ export function discoveryEvidenceOk(evidence: string | undefined): boolean {
   return e.length >= 12 && /\d/.test(e) && DISCOVERY_METHOD.test(e);
 }
 
-// ---- cross-target chain hints (artex's chain_perceptor, as a handful of rules) ----
+// ---- cross-target chain hints (a chain perceptor, as a handful of rules) ----
 // Pure analysis of the registered targets: shared stacks, one IdP, dev↔prod pairs, and a finding
 // on one member of a cluster. Surfaced in the correlation nudge so a weak model sees the links.
 export interface HintTarget { name: string; tech?: string; note?: string; hosts?: string[]; cells?: { class: string; outcome: string }[]; }

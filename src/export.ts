@@ -16,7 +16,15 @@ export interface FindingLike {
   request?: string | null;
   response?: string | null;
   created_at?: number;
+  verify_json?: string | null;
+  dup_of?: string | null;
 }
+/** Parse the stored verification verdict; returns status "verified" | "refuted" | "unverified". */
+export function verifyOf(f: FindingLike): { status: string; detail: string } {
+  if (f.verify_json) { try { const v = JSON.parse(f.verify_json); return { status: v.status || "unverified", detail: v.detail || "" }; } catch { /* fall through */ } }
+  return { status: "unverified", detail: "" };
+}
+const VERIFY_BADGE: Record<string, string> = { verified: "✓ verified", refuted: "✗ not verified", unverified: "unverified" };
 export interface SessionLike {
   id: string;
   title?: string;
@@ -52,7 +60,7 @@ const SECSEV: Record<string, string> = { critical: "9.5", high: "8.0", medium: "
 /** SARIF 2.1.0 log for a session's findings (uploadable to GitHub code scanning). */
 export function toSarif(session: SessionLike, findings: FindingLike[], version = VERSION): unknown {
   const rules = new Map<string, any>();
-  const results = findings.map((f) => {
+  const results = findings.filter((f) => !f.dup_of).map((f) => {
     const sev = sevKey(f.severity);
     const t = title(f);
     const ruleId = "operator/" + slug(t);
@@ -65,7 +73,9 @@ export function toSarif(session: SessionLike, findings: FindingLike[], version =
         properties: { tags: ["security"], "security-severity": SECSEV[sev] || "1.0" },
       });
     }
-    const msg = [f.detail, f.impact ? `Impact: ${f.impact}` : "", f.reproduce ? `Reproduce: ${f.reproduce}` : ""]
+    const ver = verifyOf(f);
+    const msg = [f.detail, f.impact ? `Impact: ${f.impact}` : "", f.reproduce ? `Reproduce: ${f.reproduce}` : "",
+      `Verification: ${VERIFY_BADGE[ver.status] || ver.status}${ver.detail ? ` — ${ver.detail}` : ""}`]
       .filter(Boolean).join("\n\n");
     const uri = locationOf(f) || session.id;
     return {
@@ -74,7 +84,7 @@ export function toSarif(session: SessionLike, findings: FindingLike[], version =
       message: { text: msg || t },
       locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       partialFingerprints: { operatorFindingId: f.id },
-      properties: { severity: sev },
+      properties: { severity: sev, verification: ver.status },
     };
   });
   return {
@@ -104,9 +114,14 @@ const fence = (s: string) => "```\n" + s.replace(/```/g, "ʼʼʼ").trimEnd() + "
 
 /** A Markdown pentest report: summary table + each finding with its evidence. */
 export function toReport(session: SessionLike, findings: FindingLike[], version = VERSION): string {
-  const sorted = [...findings].sort((a, b) => (SEV_ORDER[sevKey(b.severity)] || 0) - (SEV_ORDER[sevKey(a.severity)] || 0));
+  const merged = findings.filter((f) => f.dup_of).length;
+  const unique = findings.filter((f) => !f.dup_of);
+  const sorted = [...unique].sort((a, b) => (SEV_ORDER[sevKey(b.severity)] || 0) - (SEV_ORDER[sevKey(a.severity)] || 0));
   const bySev: Record<string, number> = {};
-  for (const f of findings) bySev[sevKey(f.severity)] = (bySev[sevKey(f.severity)] || 0) + 1;
+  for (const f of unique) bySev[sevKey(f.severity)] = (bySev[sevKey(f.severity)] || 0) + 1;
+  const ver = { verified: 0, refuted: 0, unverified: 0 };
+  for (const f of unique) { const s = verifyOf(f).status; (ver as any)[s] = ((ver as any)[s] || 0) + 1; }
+  const precision = ver.verified + ver.refuted > 0 ? Math.round((ver.verified / (ver.verified + ver.refuted)) * 100) : null;
   const when = session.ended_at || session.created_at;
   const date = when ? new Date(when).toISOString().slice(0, 10) : "";
 
@@ -122,26 +137,34 @@ export function toReport(session: SessionLike, findings: FindingLike[], version 
   out.push("");
   out.push("## Summary");
   out.push("");
-  if (!findings.length) {
+  if (!unique.length) {
     out.push("No findings were recorded for this session.");
   } else {
     out.push("| Severity | Count |");
     out.push("| --- | --- |");
     for (const s of ["critical", "high", "medium", "low", "info"]) if (bySev[s]) out.push(`| ${s} | ${bySev[s]} |`);
-    out.push(`| **Total** | **${findings.length}** |`);
+    out.push(`| **Total (unique)** | **${unique.length}** |`);
+    out.push("");
+    const verLine = `**Verification:** ${ver.verified} verified, ${ver.refuted} not verified, ${ver.unverified} unverified` +
+      (precision != null ? ` — precision ${precision}% (verified ÷ checked)` : "") +
+      (merged ? ` · ${merged} duplicate${merged === 1 ? "" : "s"} merged` : "");
+    out.push(verLine);
     out.push("");
     out.push("## Findings");
     let n = 0;
     for (const f of sorted) {
       n++;
+      const vb = VERIFY_BADGE[verifyOf(f).status] || "";
       out.push("");
-      out.push(`### ${n}. [${sevKey(f.severity).toUpperCase()}] ${title(f)}`);
+      out.push(`### ${n}. [${sevKey(f.severity).toUpperCase()}] ${title(f)}${vb ? `  — ${vb}` : ""}`);
       const loc = locationOf(f);
       if (loc) out.push(`**Location:** ${loc}`);
       out.push("");
       out.push(f.detail || "");
       if (f.impact) { out.push(""); out.push(`**Impact:** ${f.impact}`); }
       if (f.reproduce) { out.push(""); out.push(`**Reproduce:** ${f.reproduce}`); }
+      const vv = verifyOf(f);
+      if (vv.detail) { out.push(""); out.push(`**Verification:** ${VERIFY_BADGE[vv.status] || vv.status} — ${vv.detail}`); }
       if (f.command) { out.push(""); out.push("**Command:**"); out.push(fence(f.command)); }
       if (f.output) { out.push(""); out.push("**Output:**"); out.push(fence((f.output || "").slice(0, 4000))); }
     }
