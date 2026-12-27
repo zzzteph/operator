@@ -25,19 +25,9 @@ const running = new Map<string, Running>();
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
 const DATA = new URL("../data/", import.meta.url).pathname;
 
-/**
- * Cap on every built-in tool result (bash, read, webfetch) the model keeps in context. opencode
- * defaults to 2000 lines / 50 KB per result — ~12k tokens — so a single nuclei/crawl/curl dump can
- * dominate the window and ride along, re-sent, turn after turn. We keep a quarter of that: opencode
- * drops the middle and keeps head+tail with a cut note, so the model still sees what a command found
- * (its first and last lines), without carrying the whole blob. Full HTTP request/response evidence
- * is kept separately by operator_http_request, so trimming here never loses a finding's proof.
- * Tunable per deployment by env; clamped so it can't exceed opencode's own ceiling or drop to zero.
- */
-export const TOOL_OUTPUT_LIMITS = {
-  max_lines: Math.min(Math.max(Number(process.env.OPERATOR_TOOL_MAX_LINES) || 200, 20), 2000),
-  max_bytes: Math.min(Math.max(Number(process.env.OPERATOR_TOOL_MAX_BYTES) || 12288, 2048), 50 * 1024),
-};
+// The per-tool-result output cap lives in store.ts (shared with the server + persisted per session).
+// Re-exported here because the briefing/config tests and callers reach for it through orchestrator.
+export { TOOL_OUTPUT_LIMITS } from "./store.ts";
 
 // When the scope is a wildcard or an IP range, there is no concrete host to start on:
 // finding the live targets is itself part of the job, and each one must then be tested as
@@ -274,7 +264,7 @@ export async function start(id: string): Promise<void> {
   if (running.has(id)) return;
   const s = store.getSession(id);
   if (!s) throw new Error("no such session");
-  const cfg = JSON.parse(s.config_json) as { providerID?: string; context?: string };
+  const cfg = JSON.parse(s.config_json) as { providerID?: string; context?: string; toolOutput?: { maxLines?: number; maxBytes?: number } };
   // Endpoint, model, key and MCP servers come from the session's profile as it is now
   // (or from the session itself when it has no profile).
   const engine = store.sessionEngine(s);
@@ -333,8 +323,9 @@ export async function start(id: string): Promise<void> {
     // the engine opens a provider-choice form the agent can't answer (nobody is here), so it burns
     // turns. Off, the agent relies on its own tools and knowledge instead.
     websearch: false,
-    // Keep each tool result lean in the model's context (see TOOL_OUTPUT_LIMITS).
-    tool_output: TOOL_OUTPUT_LIMITS,
+    // Keep each tool result lean in the model's context: this session's override if it set one,
+    // else the global default (see store.resolveToolOutput / TOOL_OUTPUT_LIMITS).
+    tool_output: store.resolveToolOutput(cfg),
     // subagent_depth stays at the engine default; the real limit on a swarm is the live cap
     // operator keeps on how many subagents run at once (MAX_SUBAGENTS).
     permissions: [

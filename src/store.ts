@@ -459,6 +459,38 @@ export function setSessionProfile(s: SessionRow, profileId: string) {
   deleteSecret(s.id);
 }
 
+// ---- per-tool-result output cap (what the model keeps in context) ----
+// opencode defaults to 2000 lines / 50 KB (~12k tokens) per bash/read/webfetch result, so a single
+// scanner or crawl dump can dominate the window and ride along turn after turn. The global default
+// below is a quarter of that (env-tunable); a session may override it from the UI. Full HTTP
+// request/response evidence is kept separately by operator_http_request, so trimming the model's
+// view never loses a finding's proof.
+export const TOOL_OUTPUT_CEILING = { lines: 2000, bytes: 50 * 1024 }; // opencode's own hard ceiling
+export const clampLines = (n: number): number => Math.min(Math.max(Math.round(n), 20), TOOL_OUTPUT_CEILING.lines);
+export const clampBytes = (n: number): number => Math.min(Math.max(Math.round(n), 2048), TOOL_OUTPUT_CEILING.bytes);
+export const TOOL_OUTPUT_LIMITS = {
+  max_lines: clampLines(Number(process.env.OPERATOR_TOOL_MAX_LINES) || 200),
+  max_bytes: clampBytes(Number(process.env.OPERATOR_TOOL_MAX_BYTES) || 12288),
+};
+interface ToolOutputOverride { maxLines?: number; maxBytes?: number }
+/** The effective per-result cap for a session: its override where set, else the global default. */
+export function resolveToolOutput(cfg?: { toolOutput?: ToolOutputOverride }): { max_lines: number; max_bytes: number } {
+  const o = cfg?.toolOutput;
+  return {
+    max_lines: o?.maxLines ? clampLines(o.maxLines) : TOOL_OUTPUT_LIMITS.max_lines,
+    max_bytes: o?.maxBytes ? clampBytes(o.maxBytes) : TOOL_OUTPUT_LIMITS.max_bytes,
+  };
+}
+/** Set (or, with no values, clear) a session's tool-output override. */
+export function setSessionToolOutput(s: SessionRow, override?: ToolOutputOverride): void {
+  const cfg = sessionCfg(s) as Record<string, unknown>;
+  const o: ToolOutputOverride = {};
+  if (override?.maxLines) o.maxLines = clampLines(override.maxLines);
+  if (override?.maxBytes) o.maxBytes = clampBytes(override.maxBytes);
+  if (o.maxLines || o.maxBytes) cfg.toolOutput = o; else delete cfg.toolOutput;
+  open().query(`UPDATE sessions SET config_json=? WHERE id=?`).run(JSON.stringify(cfg), s.id);
+}
+
 /** How many sessions use each profile. */
 export function profileUsage(): Record<string, number> {
   const rows = open().query(`SELECT json_extract(config_json, '$.profileId') AS pid, COUNT(*) AS n

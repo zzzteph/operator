@@ -22,6 +22,15 @@ store.open();
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const bad = (msg: string, status = 400) => json({ error: msg }, status);
+// Per-session tool-output override from a request body: { toolMaxLines, toolMaxBytes }. Either
+// may be omitted (falls back to the global default). Returns undefined when neither is set.
+function parseToolOutput(b: any): { maxLines?: number; maxBytes?: number } | undefined {
+  const o: { maxLines?: number; maxBytes?: number } = {};
+  const lines = Number(b?.toolMaxLines), bytes = Number(b?.toolMaxBytes);
+  if (Number.isFinite(lines) && lines > 0) o.maxLines = store.clampLines(lines);
+  if (Number.isFinite(bytes) && bytes > 0) o.maxBytes = store.clampBytes(bytes);
+  return o.maxLines || o.maxBytes ? o : undefined;
+}
 const scopeError = (lines: string[]) =>
   `${lines.length === 1 ? "This scope line isn't" : "These scope lines aren't"} a domain, *.domain, IP, CIDR or URL: ${lines.join(", ")}`;
 
@@ -379,8 +388,9 @@ const server = Bun.serve({
         if (prof && baseUrl === prof.base_url) baseUrl = "";
         if (prof && model === prof.model) model = "";
         const context = typeof b.context === "string" ? b.context.slice(0, 20000) : "";
+        const toolOutput = parseToolOutput(b);
         // config_json never stores the API key — only non-secret shape.
-        const config = { model, providerID: "operator-llm", baseUrl, context, profileId: prof?.id ?? null };
+        const config = { model, providerID: "operator-llm", baseUrl, context, profileId: prof?.id ?? null, ...(toolOutput ? { toolOutput } : {}) };
         const id = store.createSession({
           title: b.title, goalText: b.goalText, scopeJson: JSON.stringify(scope), configJson: JSON.stringify(config),
         });
@@ -399,7 +409,9 @@ const server = Bun.serve({
           // only (no commands or env); the key only as whether there is one.
           const e = store.sessionEngine(s);
           const engine = { ...e, servers: e.servers.map((x) => ({ name: x.name, type: x.type })), hasKey: !!store.sessionKey(s) };
-          return json({ session: s, counts: store.counts(id), engine });
+          const cfgParsed = (() => { try { return JSON.parse(s.config_json || "{}"); } catch { return {}; } })();
+          const toolOutput = { default: store.TOOL_OUTPUT_LIMITS, ceiling: store.TOOL_OUTPUT_CEILING, override: cfgParsed.toolOutput ?? null, effective: store.resolveToolOutput(cfgParsed) };
+          return json({ session: s, counts: store.counts(id), engine, toolOutput });
         }
 
         // Delete: stop a live run first, then the rows (they cascade), the log file and the
@@ -453,6 +465,17 @@ const server = Bun.serve({
           store.setScope(id, JSON.stringify(parseScope(b.scope ?? [])));
           store.logEvent(id, "scope.edit", { scope: b.scope });
           return json({ ok: true });
+        }
+
+        // Per-session tool-output cap. Send { toolMaxLines, toolMaxBytes } to set it, or {} / "reset"
+        // to clear back to the global default. Not mid-run (the cap is read when the run starts).
+        if (sub === "config" && req.method === "PATCH") {
+          if (s.status === "running") return bad("stop the run before changing its tool-output cap", 409);
+          const b = await req.json().catch(() => ({})) as any;
+          const override = b?.reset ? undefined : parseToolOutput(b);
+          store.setSessionToolOutput(s, override);
+          store.logEvent(id, "config.edit", { toolOutput: override ?? "default" });
+          return json({ ok: true, toolOutput: store.resolveToolOutput((() => { try { return JSON.parse(store.getSession(id)!.config_json || "{}"); } catch { return {}; } })()) });
         }
 
         // demo data generator — local convenience for load testing the UI (no model needed)

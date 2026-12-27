@@ -501,6 +501,12 @@ async function newSession() {
       <div class="field"><label class="label" for="f-context">Notes for the agent</label>
         <textarea class="textarea" id="f-context" rows="4" placeholder="Test accounts, roles, known endpoints, what to avoid…"></textarea>
         <p class="help">Sent to the agent at the start of the run. Up to 20,000 characters.</p></div>
+      <div class="field"><span class="label">Tool-output cap <span class="opt">— per command result kept in the model's context; blank = default</span></span>
+        <div class="dual-in">
+          <div class="unit-in"><input class="input" id="f-tool-lines" type="number" min="20" max="2000" placeholder="200"><span>lines</span></div>
+          <div class="unit-in"><input class="input" id="f-tool-kb" type="number" min="2" max="50" placeholder="12"><span>KB</span></div>
+        </div>
+        <p class="help">Smaller = leaner context, less detail per command — opencode keeps the head and tail. Full HTTP evidence is kept regardless. Changeable later in Run configuration.</p></div>
     </div>
   </section>
 
@@ -539,10 +545,12 @@ async function newSession() {
     if (miss.length) { err.textContent = "Add " + miss.join(", ") + "."; return; }
     const btn = $("f-go"); busy(btn, true);
     try {
+      const tl = Number(val("f-tool-lines")), tk = Number(val("f-tool-kb"));
       const { id } = await api("/api/sessions", json("POST", {
         title: val("f-title"), goalText: val("f-goal"), scope,
         profileId: val("f-profile") || undefined, context: $("f-context").value,
         baseUrl: val("f-base"), model: val("f-model"),
+        toolMaxLines: tl > 0 ? tl : undefined, toolMaxBytes: tk > 0 ? Math.round(tk * 1024) : undefined,
       }));
       rememberGoal(val("f-goal")); // so the next New session pre-fills this goal
       // Start right away. If the start fails (bad key, model gone, ...) the session still
@@ -1063,9 +1071,9 @@ const startReason = (e) => { const m = String(e.message || e).replace(/^cannot s
 async function sessionView(id) {
   page();
   const tab = new URLSearchParams(location.hash.split("?")[1] || "").get("tab") || "overview";
-  const { session, counts, engine } = await api(`/api/sessions/${encodeURIComponent(id)}`);
+  const { session, counts, engine, toolOutput } = await api(`/api/sessions/${encodeURIComponent(id)}`);
   markNav("sessions");
-  cur = { id, session, counts, engine, tab: TABS.some(([k]) => k === tab) ? tab : "overview", opts: {}, shots: null };
+  cur = { id, session, counts, engine, toolOutput, tab: TABS.some(([k]) => k === tab) ? tab : "overview", opts: {}, shots: null };
   view.innerHTML = `
     <header class="page-head">
       <div class="lead">
@@ -1304,6 +1312,7 @@ function renderOverview(b) {
           <dt>MCP servers</dt><dd>${eng.servers.length ? `<span class="pills">${eng.servers.map((m) => `<span class="pill mono" title="${esc(m.type)}">${esc(m.name)}</span>`).join("")}</span>` : "recorder only"}</dd>
           <dt>Context</dt><dd>${cfg.context ? `${num(cfg.context.length)} characters <button class="btn btn-ghost btn-sm" id="ctx-toggle">Show</button>
             <pre class="code cfg-ctx hidden" id="ctx-body">${esc(cfg.context)}</pre>` : "none"}</dd>
+          <dt>Tool-output cap</dt><dd id="rc-tool"></dd>
         </dl></div></section>
     </div>
   </div>`;
@@ -1318,6 +1327,7 @@ function renderOverview(b) {
   paintScope();
   $("scope-edit").onclick = editScope;
   paintProfileRow();
+  paintToolRow();
 
   const loadTop = async () => {
     const r = await api(`/api/sessions/${cur.id}/findings?limit=5&sort=severity&dir=desc`);
@@ -1395,6 +1405,44 @@ function paintProfileRow() {
         paintHeader(); renderTab();
       } catch (e) { $("rc-err").textContent = e.message; busy(save, false); }
     };
+  };
+}
+
+// The Tool-output cap row of Run configuration: how much of each command result the model keeps in
+// context. Shows the effective limit and whether it is this session's own or the global default,
+// with an inline editor. Not while the run is live — the cap is read when a run starts.
+function paintToolRow() {
+  const el = $("rc-tool"); if (!el) return;
+  const t = cur.toolOutput; if (!t) { el.textContent = "default"; return; }
+  const kb = (b) => Math.round(b / 1024), eff = t.effective, isOverride = !!t.override;
+  const canChange = cur.session.status !== "running";
+  el.innerHTML = `<span class="mono">${num(eff.max_lines)}</span> lines · <span class="mono">${kb(eff.max_bytes)}</span> KB per command result`
+    + `<div class="muted">${isOverride ? "set on this session" : `the default (${num(t.default.max_lines)} lines · ${kb(t.default.max_bytes)} KB)`} — opencode keeps the head and tail; full HTTP evidence is kept regardless</div>`
+    + (canChange ? `<button class="btn btn-ghost btn-sm mt-2" id="rc-tool-edit">Change</button>` : "");
+  const btn = $("rc-tool-edit"); if (!btn) return;
+  btn.onclick = () => {
+    el.innerHTML = `<div class="dual-in">
+        <div class="unit-in"><input class="input" id="rc-tool-lines" type="number" min="20" max="${t.ceiling.lines}" value="${eff.max_lines}"><span>lines</span></div>
+        <div class="unit-in"><input class="input" id="rc-tool-kb" type="number" min="2" max="${kb(t.ceiling.bytes)}" value="${kb(eff.max_bytes)}"><span>KB</span></div>
+      </div>
+      <p class="help">Smaller = leaner context, less detail per command. Range 20–${num(t.ceiling.lines)} lines, 2–${kb(t.ceiling.bytes)} KB.</p>
+      <div class="actions mt-2"><button class="btn btn-primary btn-sm" id="rc-tool-save">Save</button>
+        <button class="btn btn-ghost btn-sm" id="rc-tool-reset">Reset to default</button>
+        <button class="btn btn-ghost btn-sm" id="rc-tool-cancel">Cancel</button><span class="note err" id="rc-tool-err"></span></div>`;
+    $("rc-tool-cancel").onclick = paintToolRow;
+    const send = async (body, b) => {
+      busy(b, true);
+      try {
+        await api(`/api/sessions/${encodeURIComponent(cur.id)}/config`, json("PATCH", body));
+        cur.toolOutput = (await api(`/api/sessions/${encodeURIComponent(cur.id)}`)).toolOutput;
+        paintToolRow();
+      } catch (e) { $("rc-tool-err").textContent = e.message; busy(b, false); }
+    };
+    $("rc-tool-save").onclick = () => {
+      const l = Number(val("rc-tool-lines")), k = Number(val("rc-tool-kb"));
+      send({ toolMaxLines: l > 0 ? l : undefined, toolMaxBytes: k > 0 ? Math.round(k * 1024) : undefined }, $("rc-tool-save"));
+    };
+    $("rc-tool-reset").onclick = () => send({ reset: true }, $("rc-tool-reset"));
   };
 }
 
