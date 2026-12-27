@@ -20,6 +20,7 @@ import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
   derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, type Phase,
 } from "./plan.ts";
+import { formatFrontier } from "./frontier.ts";
 
 // How an app's auth posture reads on the board, and in the credentials-gap callout.
 const AUTH_LABEL: Record<string, string> = {
@@ -320,6 +321,7 @@ server.registerTool("target_add", {
 }, async ({ name, kind, hosts, tech, note, auth_state }) => {
   const id = store.addTarget(SESSION!, { name, kind, hosts, tech, note, authState: auth_state });
   store.logEvent(SESSION!, "target.add", { id, name, kind: kind ?? "app", auth_state: auth_state ?? "unknown" }, "target_add");
+  store.syncIntents(SESSION!);
   const matched = store.matchedSkills(`${tech ?? ""} ${note ?? ""}`);
   const skillLine = matched.length
     ? ` This target matches ${matched.length === 1 ? "a skill" : "skills"}: ${matched.map((s) => s.id).join(", ")} — load ${matched.length === 1 ? "it" : "each"} with operator_skill("${matched[0]!.id}") and follow it before marking its classes clean.`
@@ -349,6 +351,7 @@ server.registerTool("app_map", {
     return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
   store.setAppMap(SESSION!, target, { features, objects, roles, authState: auth_state });
   store.logEvent(SESSION!, "app.map", { target, features: features?.length ?? 0, objects: objects?.length ?? 0, roles: roles?.length ?? 0, auth_state }, "app_map");
+  store.syncIntents(SESSION!);
   const t = store.planView(SESSION!).targets.find((x) => x.id === target);
   const f = t?.features.length ?? 0, o = t?.objects.length ?? 0, r = t?.roles.length ?? 0;
   const hint = o === 0 ? " No object ids yet — find real ids (from the UI, API responses, or JS) so you can actually test access control." : "";
@@ -518,11 +521,81 @@ server.registerTool("coverage_record", {
   store.recordCoverage(SESSION!, { targetId: target, cls, outcome, evidence, note });
   if (!recon && note?.trim()) store.appendTargetNote(SESSION!, target, `[${cls}] ${note.trim()}`);
   store.logEvent(SESSION!, "coverage.record", { target, class: cls, outcome }, "coverage_record");
+  store.syncIntents(SESSION!); // the class is covered → its frontier intents clear
   const v = store.planView(SESSION!);
   const left = recon ? v.recon.pending : (v.targets.find((t) => t.id === target)?.pending ?? []);
   const where = recon ? "recon" : `"${v.targets.find((t) => t.id === target)?.name ?? target}"`;
   const blockedHint = outcome === "blocked" ? ` Marked needs-credentials — call operator_need_credentials(${target}, …) so the operator can provision access.` : "";
   return ok((left.length ? `recorded. Still uncovered on ${where}: ${left.join(", ")}.` : `recorded — ${where} is fully covered.`) + blockedHint);
+});
+
+server.registerTool("next", {
+  title: "Pull the next things to test (the frontier)",
+  description: "Your work queue. Returns the top open INTENTS — concrete, ranked directions to test (\"IDOR on " +
+    "orders#1001\", \"work the login/SSO surface\"), derived from the apps and objects you've mapped. Call it " +
+    "whenever you're deciding what to do next: do these instead of re-scanning the surface. Testing a class and " +
+    "recording it with operator_coverage_record clears its intents automatically; found a new lead? add it with " +
+    "operator_intent so it isn't lost. When several targets are open, fan out — one worker per target (spawn a " +
+    "subagent for each and give it that target's id), and work a single target yourself.",
+  inputSchema: {
+    limit: z.number().int().min(1).max(20).optional().describe("How many intents to return (default 6)"),
+  },
+}, async ({ limit }) => {
+  const rows = store.frontier(SESSION!, limit ?? 6);
+  const counts = store.intentCounts(SESSION!);
+  if (!rows.length) {
+    return ok(`The frontier is empty — no open intents. ${counts.done} done. Either map more of the apps ` +
+      `(operator_browser_map / operator_app_map surface new objects and features to test), or if every target is ` +
+      `covered, do the correlation pass and finish. operator_plan_get shows the board.`);
+  }
+  // group by target so a worker can take one target's slice
+  const byTarget = new Map<string, typeof rows>();
+  for (const r of rows) { const a = byTarget.get(r.targetName) ?? []; a.push(r); byTarget.set(r.targetName, a); }
+  const blocks = [...byTarget.entries()].map(([name, rs]) =>
+    `${name}:\n${formatFrontier(rs.map((r) => ({ title: r.title, rationale: r.rationale })), rs.length)}`).join("\n");
+  const targetsOpen = new Set(rows.map((r) => r.targetName)).size;
+  const fanout = targetsOpen >= 2
+    ? `\n\n${targetsOpen} targets have open work. Fan out: spawn one worker per target (pass its target id) and have ` +
+      `each call operator_next and burn down its own slice; work a single target yourself. Subagent cap applies.`
+    : "";
+  return ok(`Frontier — ${counts.open + counts.active} open, ${counts.done} done. Top intents:\n${blocks}\n\n` +
+    `Pick the top one, test it to a result, then operator_coverage_record the class (which clears it). ` +
+    `Don't go back to breadth-scanning while concrete intents sit here.${fanout}`);
+});
+
+server.registerTool("intent", {
+  title: "Add or close a frontier intent",
+  description: "Write back to the frontier. op 'add': you discovered a concrete new direction worth testing " +
+    "(a new endpoint, parameter, object, or idea) — record it so it isn't lost and it gets ranked into operator_next. " +
+    "op 'close': you finished one — 'done' (handled, e.g. you recorded a finding or coverage) or 'refuted' (tested, " +
+    "no bug). Note: recording coverage on a class already clears that class's intents, so use close mainly for " +
+    "intents you added yourself.",
+  inputSchema: {
+    op: z.enum(["add", "close"]),
+    title: z.string().optional().describe("For add: the concrete thing to test, e.g. \"Test SSTI in the invoice template name\""),
+    target: z.string().optional().describe("For add: the target id this is about (optional)"),
+    class: z.string().optional().describe(`For add: anchor it to a class so coverage can close it — one of ${APP_KEYS.join("|")} (optional)`),
+    rationale: z.string().optional().describe("For add: why it's worth testing"),
+    id: z.string().optional().describe("For close: the intent id from operator_next"),
+    result: z.enum(["done", "refuted"]).optional().describe("For close: done (handled) or refuted (tested, no bug)"),
+    note: z.string().optional().describe("For close: one line on the outcome"),
+  },
+}, async ({ op, title, target, class: cls, rationale, id, result, note }) => {
+  if (op === "add") {
+    if (!title?.trim()) return refuse(`add needs a title — the concrete thing to test.`);
+    if (cls && !APP_KEYS.includes(cls)) return refuse(`"${cls}" is not an app class. Use one of: ${APP_KEYS.join(", ")}, or omit it.`);
+    if (target && target !== RECON_TARGET && !store.getTarget(SESSION!, target))
+      return refuse(`unknown target "${target}". Omit it or use a target id from operator_plan_get.`);
+    const newId = store.addIntent(SESSION!, { title: title.trim(), targetId: target, cls, rationale });
+    if (!newId) return ok(`already on the frontier — not duplicated.`);
+    store.logEvent(SESSION!, "intent.add", { id: newId, title: title.trim(), target: target ?? "", class: cls ?? "" }, "intent");
+    return ok(`added intent ${newId} to the frontier. It'll surface in operator_next.`);
+  }
+  if (!id?.trim()) return refuse(`close needs the intent id (from operator_next).`);
+  const okd = store.closeIntent(SESSION!, id.trim(), result === "refuted" ? "refuted" : "done", note);
+  if (!okd) return refuse(`no open intent with id "${id}" — it may already be closed. operator_next shows open ones.`);
+  store.logEvent(SESSION!, "intent.close", { id: id.trim(), result: result ?? "done" }, "intent");
+  return ok(`closed intent ${id} (${result ?? "done"}).`);
 });
 
 await server.connect(new StdioServerTransport());

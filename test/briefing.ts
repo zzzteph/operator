@@ -1,7 +1,7 @@
 // The briefing must carry the pentest doctrine ported from artex: breadth-then-focus, a measured
 // impact on findings, and an adversarial self-check before recording one. Run:
 //   OPERATOR_DB=<scratch>/x.db bun run test/briefing.ts
-import { briefing, TOOL_OUTPUT_LIMITS } from "../src/orchestrator";
+import { briefing, childBrief, TOOL_OUTPUT_LIMITS } from "../src/orchestrator";
 import type { ScopeEntry } from "../src/scope";
 
 let pass = 0, fail = 0;
@@ -51,6 +51,13 @@ ok("tool-output cap is never zero/absurd", TOOL_OUTPUT_LIMITS.max_lines >= 20 &&
 // web search is off; subagents get a cluster of applications
 ok("tells the agent there is no web search", b.includes("no web-search tool"));
 ok("subagent gets a cluster of applications", b.includes("a cluster of related applications"));
+
+// intent-graph planner: the frontier drives "what next", and multi-target work fans out per host
+ok("points the agent at the frontier (operator_next)", b.includes("operator_next"));
+ok("explains the frontier as ranked concrete intents", /ranked frontier|ranked list of concrete intents/.test(b));
+ok("one agent per host, fan out on multiple targets", b.includes("ONE AGENT PER HOST") && b.includes("one worker per target"));
+const child = childBrief(scope);
+ok("worker is told to pull its slice's frontier", child.includes("operator_next"));
 
 // --- wildcard scope: discovery → applications → cluster/batch, ports welcome ---
 const wild = briefing({ goal_text: "g", title: "t" } as any, [{ kind: "wildcard", value: "*.example.com" }]);

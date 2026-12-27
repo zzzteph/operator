@@ -626,6 +626,14 @@ hr.sep { background: var(--border); height: 1px; margin: 16px 0; }
   border-left: 2px solid var(--border-strong); padding-left: 10px; }
 .tgt-group + .tgt-group { border-top: 1px solid var(--border); }
 .tgt-group .sec-h { padding: 10px 16px 2px; margin: 0; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* intent frontier (the exploration graph's open work) */
+.frontier-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.frontier-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 8px 10px;
+  border: 1px solid var(--border); border-left: 2px solid var(--c-ok-bd); border-radius: 7px; background: var(--surface-2); }
+.fr-tgt { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--muted);
+  padding: 1px 6px; border-radius: 5px; background: var(--surface); border: 1px solid var(--border-strong); }
+.fr-title { color: var(--text); font-size: 13px; font-weight: 500; }
+.fr-why { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
 
 /* ---- import flash: show the user the form fields just got filled ---- */
 @keyframes field-flash {

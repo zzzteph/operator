@@ -1496,6 +1496,8 @@ function describe(e) {
   if (t === "coverage.record") return [p.outcome === "blocked" ? "warn" : "ok", `Checklist · <b>${esc(p.class || "")}</b> ${p.outcome === "found" ? "finding" : p.outcome === "na" ? "n/a" : p.outcome === "blocked" ? "needs creds" : "clean"}${p.target && p.target !== "recon" ? "" : " <span class=\"muted\">· recon</span>"}`];
   if (t === "browser.map") return ["tool", `Browser explored <span class="mono">${esc(short(p.url || "", 120))}</span> · <b>${num(p.pages || 0)}</b> page(s), <b>${num(p.api || 0)}</b> API call(s), ${num(p.shots || 0)} shot(s)${p.auth && (p.auth.loginForm || p.auth.saw401) ? ` <span class="muted">· login/wall seen</span>` : ""}`];
   if (t === "app.map") return ["sub", `Mapped app · <b>${num(p.features || 0)}</b> feature(s), <b>${num(p.objects || 0)}</b> object type(s)${p.roles ? `, ${num(p.roles)} role(s)` : ""}${p.auth_state ? ` <span class="muted">· ${esc(p.auth_state)}</span>` : ""}`];
+  if (t === "intent.add") return ["sub", `Frontier · added intent <b>${esc(short(p.title || "", 140))}</b>`];
+  if (t === "intent.close") return ["ok", `Frontier · intent ${p.result === "refuted" ? "refuted" : "done"}`];
   if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
@@ -1893,6 +1895,7 @@ async function renderPlan(b) {
   liveRefresh = debounce(() => { if (cur.tab === "plan") renderPlan(b).catch(() => {}); }, 800);
   if (!b.children.length) b.innerHTML = `<p class="muted">Loading…</p>`;
   const v = await api(`/api/sessions/${cur.id}/plan`);
+  const fr = await api(`/api/sessions/${cur.id}/intents`).catch(() => null);
   if (!v.targets.length && !v.recon.covered.length) {
     b.innerHTML = emptyState(I.target,
       v.recon && cur.session.status === "running" ? "The agent hasn't started the checklist yet" : "No plan yet",
@@ -1924,6 +1927,18 @@ async function renderPlan(b) {
       ${mapRow(t)}
       ${t.skills && t.skills.length ? `<div class="tgt-skills">skills: ${t.skills.map((s) => `<span class="skill-chip">${esc(s)}</span>`).join(" ")}</div>` : ""}
       ${t.note ? `<div class="tgt-note">${esc(t.note)}</div>` : ""}</div>`;
+  const fcounts = (fr && fr.counts) || { open: 0, active: 0, done: 0, total: 0 };
+  const openIntents = (fr && fr.frontier) || [];
+  const frontierPanel = openIntents.length ? `
+    <section class="card"><div class="card-head"><h2 class="card-title">Frontier</h2>
+      <span class="n">${num(fcounts.open + fcounts.active)} open · ${num(fcounts.done)} done</span></div>
+      <div class="card-body">
+        <p class="help">The exploration graph: concrete, ranked intents the agent works down — derived from the apps and objects it mapped (pulled with <span class="mono">operator_next</span>). Testing a class and recording it clears that class's intents.</p>
+        <ul class="frontier-list">${openIntents.map((i) => `<li><span class="fr-tgt">${esc(i.targetName || "scope")}</span> <span class="fr-title">${esc(i.title)}</span>${i.rationale ? `<span class="fr-why">${esc(i.rationale)}</span>` : ""}</li>`).join("")}</ul>
+      </div></section>`
+    : (fcounts.done ? `
+    <section class="card"><div class="card-head"><h2 class="card-title">Frontier</h2><span class="n">${num(fcounts.done)} done</span></div>
+      <div class="card-body"><p class="help">Frontier clear — every derived intent has been worked. Mapping more of the apps (<span class="mono">operator_browser_map</span> / <span class="mono">operator_app_map</span>) surfaces new ones.</p></div></section>` : "");
   const credsGap = v.credsGap || [];
   const credsPanel = credsGap.length ? `
     <section class="card creds-card"><div class="card-head"><h2 class="card-title">Credentials needed</h2>
@@ -1938,6 +1953,7 @@ async function renderPlan(b) {
       ${breadth}
       <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes or an in-scope domain has no target; a class that doesn't apply is marked <b>n/a</b> with a reason. A login the agent can't get past is marked <b>needs creds</b>, not clean.</p>
     </div></section>
+    ${frontierPanel}
     ${credsPanel}
     <section class="card"><div class="card-head"><h2 class="card-title">Recon checklist</h2>
       <span class="n">${v.recon.covered.length}/${PLAN_RECON.length}</span></div>

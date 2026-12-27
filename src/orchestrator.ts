@@ -18,6 +18,7 @@ import * as log from "./log.ts";
 import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 import * as plan from "./plan.ts";
+import { formatFrontier } from "./frontier.ts";
 
 interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; dispose?: () => void; }
 const running = new Map<string, Running>();
@@ -153,6 +154,11 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `    RECORD step. The checklist is WHAT to cover; a skill is HOW to attack it. A finding is step 1, not the end: when a`,
     `    skill says to turn a leak into real access (use the key, enumerate the mutation, exploit the version), do it and`,
     `    record the access with measured impact. Don't mark a matched target's classes clean until you've worked its skill.`,
+    `  • operator_next for WHAT TO TEST NEXT — your frontier: a ranked list of concrete intents ("IDOR on orders#1001",`,
+    `    "SSRF via the avatar-import feature", "work the login/SSO surface"), derived from the apps and objects you have`,
+    `    mapped. Call it whenever you are deciding what to do next and work the top item to a result — this is how you go`,
+    `    deep instead of re-scanning the surface. operator_intent records a new lead you spot (so it is not lost) or closes`,
+    `    one you finished; recording coverage on a class already clears that class's intents for you.`,
     ``,
     `HOW THIS RUN IS STRUCTURED — operator keeps a coverage board so you never lose the thread on a large scope.`,
     `Work in three phases, and call operator_plan_get whenever you are deciding what to do next: it is your to-do`,
@@ -171,7 +177,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     each page. Then map what the application DOES with operator_app_map — its features and workflows, its roles,`,
     `     and the object types with real sample ids to pivot on for`,
     `     IDOR/BOLA (deal ids, user ids, report ids). You are testing an application, not a host: without this map`,
-    `     the access-control and business-logic checks are hollow. Then cover every class and record it with`,
+    `     the access-control and business-logic checks are hollow. Then pull operator_next: it turns that map into a`,
+    `     ranked frontier of concrete things to test (IDOR on a named object, injection in a named feature, the`,
+    `     login/SSO surface) — work the top items to a result instead of re-scanning. Then cover every class and record it with`,
     `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested WITH the access it needs`,
     `     — cite the operator_http_request exchange id or the exact command), found (and record the finding),`,
     `     blocked (the class sits behind a login you have no credentials for — a 401/403 is NOT clean, it means`,
@@ -206,9 +214,11 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `still empty: scanners often write only when they find something. Keep request rates and concurrency moderate:`,
     `flooding the network or the local DNS resolver breaks your own connection to the model.`,
     ``,
-    `You can run several subagents in parallel (the subagent tool). Give each one a cluster of related applications to`,
-    `work as a batch — not a random pile of hosts — plus the context it needs and the target id it covers, so it can`,
-    `record coverage on it; they report back on their own, so keep working or call the wait tool. operator caps them at`,
+    `You can run several subagents in parallel (the subagent tool). ONE AGENT PER HOST/APP: when several targets have`,
+    `open work, fan out — spawn one worker per target, give each the target's id and let it pull its own slice with`,
+    `operator_next and burn it down; a single target you work yourself rather than spawning. Give each worker`,
+    `a cluster of related applications to work as a batch — not a random pile of hosts — plus the context it needs`,
+    `and the target id it covers, so it can record coverage on it; they report back on their own, so keep working or call the wait tool. operator caps them at`,
     `${MAX_SUBAGENTS} running at once; if you want another, let one finish first.`,
     `Every subagent stays in this same scope and records through the operator_* tools.`,
     ``,
@@ -262,7 +272,8 @@ export function childBrief(scope: ScopeEntry[]): string {
     ``,
     `Your slice is a cluster of related applications. Open one in a real browser with operator_browser_map (always for`,
     `a single-page app — curl sees only the JS shell), then map it with operator_app_map (its features, roles, and`,
-    `object types + sample ids for IDOR/BOLA), then work the cluster as a batch: build the test or exploit`,
+    `object types + sample ids for IDOR/BOLA), then call operator_next for your slice's ranked frontier — the concrete`,
+    `intents to test — and work the top ones to a result. Work the cluster as a batch: build the test or exploit`,
     `once and replay it across every app in the group, noting where each one differs. Dig into what each application`,
     `does — authenticated flows, access control (IDOR/BOLA), business logic, file handling, state-changing actions —`,
     `not just its banner; go after injection, SSRF, exposed admin/config, and known CVEs too. Use any credentials from`,
@@ -461,6 +472,17 @@ export function coverageNudge(dec: plan.GateDecision): string {
   return `operator: ${dec.message}`;
 }
 
+// The top of the intent frontier, as a nudge block — the concrete redirect for a drifting or
+// enumerating agent: not "take stock" but "here are the specific untested things, do the top one".
+export function frontierHint(id: string, n = 3): string {
+  try {
+    const fr = store.frontier(id, n);
+    if (fr.length) return `\nYour frontier right now (operator_next) — pick the top one and test it to a result:\n` +
+      formatFrontier(fr.map((r) => ({ title: r.title, rationale: r.rationale })), n);
+  } catch { /* frontier is best-effort */ }
+  return "";
+}
+
 // Same input regardless of key order; a timeout change doesn't make it a different call.
 function callKey(tool: string, input: unknown): string {
   const norm = (v: any): any => Array.isArray(v) ? v.map(norm)
@@ -639,7 +661,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
           store.logEvent(id, "guard.drift", { calls: sinceRecord });
           act?.steer(String(sid ?? rootSession), `operator: ${sinceRecord} tool calls since you last recorded anything. Take stock: ` +
             `record what you have learned (operator_hypothesis_update, operator_note_write), drop leads that are going nowhere, ` +
-            `and pick the most promising next step.`);
+            `and pick the most promising next step.` + frontierHint(id));
         }
         // Recon-spiral guard: a window where lots of new surface got catalogued but nothing new was
         // confirmed means the run is enumerating instead of testing. Coverage is still the aim, but
@@ -657,7 +679,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
               `Cataloguing the surface is not the job — breaking the apps on it is, and this run is judged on confirmed findings, not counts. ` +
               `Stop enumerating now: pick ONE concrete in-scope app from what you have found and test it to a result — authentication and ` +
               `access control, injection, SSRF, business logic, exposed admin/config, known CVEs for its stack — proving what you find through ` +
-              `operator_http_request, until you confirm or refute it. Only record an endpoint when you are about to test it.`);
+              `operator_http_request, until you confirm or refute it. Only record an endpoint when you are about to test it.` + frontierHint(id));
           }
           reconAssetMark = c.assets; reconFindMark = c.findings; reconConfirmMark = confirmed;
         }

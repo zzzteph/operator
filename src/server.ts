@@ -446,6 +446,7 @@ const server = Bun.serve({
         }
 
         if (sub === "plan" && req.method === "GET") return json(store.planView(id));
+        if (sub === "intents" && req.method === "GET") return json({ counts: store.intentCounts(id), frontier: store.frontier(id, 12), all: store.listIntents(id) });
         if (sub === "hypotheses" && req.method === "GET") return json(store.queryHypotheses(id, pageParams(u)));
         if (sub === "findings" && req.method === "GET") return json(store.queryFindings(id, pageParams(u)));
         if (sub === "assets" && req.method === "GET") return json(store.queryAssets(id, pageParams(u)));

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
 import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
+import { deriveIntents, rank as rankIntents } from "./frontier.ts";
 import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
@@ -143,6 +144,22 @@ function migrate(d: Database) {
     PRIMARY KEY (session_id, target_id, class)
   );
   CREATE INDEX IF NOT EXISTS idx_target_session ON targets(session_id, created_at);
+  -- Intent frontier: the exploration graph (artex's planner/worker loop, adapted for the one
+  -- agent). Each intent is a concrete uncovered direction to test — "IDOR on orders#1001", "SSRF
+  -- in the webhook feature" — derived from the asset/app map (source 'planner') or discovered by
+  -- the agent mid-run (source 'agent'). Status open|active|done|refuted. The agent pulls the top
+  -- open intents with operator_next and burns them down, instead of spraying the surface. A
+  -- coverage cell on (target,class) closes that class's open intents, so the frontier can't trap.
+  CREATE TABLE IF NOT EXISTS intents (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL DEFAULT '', class TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL, rationale TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open', priority INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'planner', result TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    UNIQUE(session_id, target_id, class, title)
+  );
+  CREATE INDEX IF NOT EXISTS idx_intent_session ON intents(session_id, status, priority);
   -- Skills: short, editable attack playbooks the agent loads for a matching stack (see skills.ts).
   -- Seeded from DEFAULT_SKILLS on first open, then user-editable. Not tied to a session.
   CREATE TABLE IF NOT EXISTS skills (
@@ -905,6 +922,80 @@ export function planView(sessionId: string) {
     recon: { covered: reconCovered, pending: state.reconPending, cells: reconCells.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })) },
     targets, scope: { domains: scopeDomains, gap: scopeGap }, credsGap, state,
   };
+}
+
+// ---- intent frontier (the exploration graph; see frontier.ts) ----
+export interface IntentRow {
+  id: string; session_id: string; target_id: string; class: string; title: string;
+  rationale: string; status: string; priority: number; source: string; result: string;
+  created_at: number; updated_at: number;
+}
+const INTENT_KEY = (t: string, c: string, title: string) => `${t}\u0000${c}\u0000${title}`;
+
+/** Reconcile the persisted intent frontier with the current graph (idempotent, cheap).
+ *  Derives the uncovered directions, inserts the new ones, prunes planner intents that are no
+ *  longer a live direction (class got covered / gap closed), and closes any intent — agent's
+ *  included — whose (target,class) now has a recorded coverage cell. The frontier can't trap:
+ *  cover the class and its intents clear. Called by the recorder after a graph change and by
+ *  reads (frontier/intentCounts), never inside planView (which stays side-effect free). */
+export function syncIntents(sessionId: string): void {
+  const view = planView(sessionId);
+  const derived = rankIntents(deriveIntents({
+    targets: view.targets.map((t) => ({ id: t.id, name: t.name, authState: t.authState, pending: t.pending, objects: t.objects, features: t.features })),
+    reconPending: view.state.reconPending,
+    scopeGap: view.scope.gap,
+  }));
+  const d = open(); const ts = now();
+  const derivedKeys = new Set(derived.map((i) => INTENT_KEY(i.targetId, i.cls, i.title)));
+  const ins = d.query(`INSERT OR IGNORE INTO intents (id,session_id,target_id,class,title,rationale,status,priority,source,result,created_at,updated_at)
+                       VALUES (?,?,?,?,?,?, 'open', ?, 'planner', '', ?, ?)`);
+  for (const i of derived) ins.run(uid("int"), sessionId, i.targetId, i.cls, i.title, i.rationale, i.priority, ts, ts);
+  // prune planner intents that are no longer proposed (the direction is covered or gone)
+  const stale = d.query(`SELECT id,target_id,class,title FROM intents WHERE session_id=? AND source='planner' AND status IN ('open','active')`)
+    .all(sessionId) as { id: string; target_id: string; class: string; title: string }[];
+  for (const r of stale) if (!derivedKeys.has(INTENT_KEY(r.target_id, r.class, r.title)))
+    d.query(`UPDATE intents SET status='done', result='resolved', updated_at=? WHERE id=?`).run(ts, r.id);
+  // close any intent whose class is now recorded in coverage (covers agent-added intents too)
+  for (const c of coverageCells(sessionId))
+    d.query(`UPDATE intents SET status='done', result=?, updated_at=? WHERE session_id=? AND target_id=? AND class=? AND status IN ('open','active')`)
+      .run(c.outcome, ts, sessionId, c.target_id, c.class);
+}
+/** The open frontier, ranked, with each intent's target name resolved. Syncs first so it is live. */
+export function frontier(sessionId: string, limit = 8) {
+  syncIntents(sessionId);
+  const names = new Map(listTargets(sessionId).map((t) => [t.id, t.name] as const));
+  const rows = open().query(`SELECT id,target_id,class,title,rationale,status,priority,source FROM intents
+                             WHERE session_id=? AND status IN ('open','active') ORDER BY priority DESC, title ASC LIMIT ?`)
+    .all(sessionId, limit) as Omit<IntentRow, "session_id" | "result" | "created_at" | "updated_at">[];
+  return rows.map((r) => ({ ...r, targetName: r.target_id === RECON_TARGET ? "recon" : (names.get(r.target_id) || (r.target_id ? r.target_id : "scope")) }));
+}
+/** Counts by status (open/active/done/refuted) + total. Syncs first. */
+export function intentCounts(sessionId: string) {
+  syncIntents(sessionId);
+  const d = open();
+  const out: Record<string, number> = { open: 0, active: 0, done: 0, refuted: 0, total: 0 };
+  for (const r of d.query(`SELECT status k, COUNT(*) n FROM intents WHERE session_id=? GROUP BY status`).all(sessionId) as { k: string; n: number }[]) {
+    out[r.k] = r.n; out.total += r.n;
+  }
+  return out;
+}
+/** The agent writes a direction it discovered into the frontier. Deduped by (target,class,title). */
+export function addIntent(sessionId: string, i: { title: string; targetId?: string; cls?: string; rationale?: string; priority?: number }): string | null {
+  const id = uid("int"), ts = now();
+  const r = open().query(`INSERT OR IGNORE INTO intents (id,session_id,target_id,class,title,rationale,status,priority,source,result,created_at,updated_at)
+                          VALUES (?,?,?,?,?,?, 'open', ?, 'agent', '', ?, ?)`)
+    .run(id, sessionId, i.targetId ?? "", i.cls ?? "", i.title, i.rationale ?? "", i.priority ?? 75, ts, ts);
+  return (r as { changes: number }).changes > 0 ? id : null;
+}
+/** The agent closes an intent: done (handled) or refuted (tested, no bug). */
+export function closeIntent(sessionId: string, id: string, status: "done" | "refuted", result?: string): boolean {
+  const st = status === "refuted" ? "refuted" : "done";
+  const r = open().query(`UPDATE intents SET status=?, result=?, updated_at=? WHERE session_id=? AND id=? AND status IN ('open','active')`)
+    .run(st, result ?? "", now(), sessionId, id);
+  return (r as { changes: number }).changes > 0;
+}
+export function listIntents(sessionId: string): IntentRow[] {
+  return open().query(`SELECT * FROM intents WHERE session_id=? ORDER BY priority DESC, created_at`).all(sessionId) as IntentRow[];
 }
 
 // ---- skills (editable attack playbooks; see skills.ts) ----
