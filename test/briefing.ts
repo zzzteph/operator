@@ -32,7 +32,14 @@ ok("zero findings is valid", b.includes("Recording zero") && b.includes("valid, 
 ok("dig into what the app does", b.includes("Dig into what the application does"));
 ok("names auth-gate mechanisms incl DigiD/SAML", b.includes("DigiD") && b.includes("SAML"));
 ok("uses credentials from context to log in", b.includes("log in") && b.includes("real features"));
-ok("records 'needs credentials' instead of skipping", b.includes("needs credentials"));
+
+// application model: map the app, 401 != clean, blocked + need_credentials
+ok("tells the agent to map the application", b.includes("operator_app_map"));
+ok("maps features/objects/roles for IDOR/BOLA", /features/i.test(b) && /object/i.test(b) && b.includes("IDOR/BOLA"));
+ok("go deep on a few apps, not sweep", /deep on one or two/i.test(b));
+ok("a 401/403 is not clean", /401\/403 is NOT clean/.test(b) && b.includes("blocked"));
+ok("demands credentials via the tool", b.includes("operator_need_credentials"));
+ok("auth-sensitive clean on a 401 is refused", /refuse it/i.test(b) || /operator will refuse/i.test(b));
 
 // keep tool output lean (context frugality)
 ok("tells the agent to keep tool output small", b.includes("Keep tool output small") && /head\/grep\/jq/.test(b));
