@@ -25,6 +25,20 @@ const running = new Map<string, Running>();
 const RECORDER = new URL("./recorder-mcp.ts", import.meta.url).pathname;
 const DATA = new URL("../data/", import.meta.url).pathname;
 
+/**
+ * Cap on every built-in tool result (bash, read, webfetch) the model keeps in context. opencode
+ * defaults to 2000 lines / 50 KB per result — ~12k tokens — so a single nuclei/crawl/curl dump can
+ * dominate the window and ride along, re-sent, turn after turn. We keep a quarter of that: opencode
+ * drops the middle and keeps head+tail with a cut note, so the model still sees what a command found
+ * (its first and last lines), without carrying the whole blob. Full HTTP request/response evidence
+ * is kept separately by operator_http_request, so trimming here never loses a finding's proof.
+ * Tunable per deployment by env; clamped so it can't exceed opencode's own ceiling or drop to zero.
+ */
+export const TOOL_OUTPUT_LIMITS = {
+  max_lines: Math.min(Math.max(Number(process.env.OPERATOR_TOOL_MAX_LINES) || 200, 20), 2000),
+  max_bytes: Math.min(Math.max(Number(process.env.OPERATOR_TOOL_MAX_BYTES) || 12288, 2048), 50 * 1024),
+};
+
 // When the scope is a wildcard or an IP range, there is no concrete host to start on:
 // finding the live targets is itself part of the job, and each one must then be tested as
 // deeply as a host handed over by name — not left at the DNS/recon level. (With only exact
@@ -204,6 +218,9 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `and prove what you find through operator_http_request. Record an endpoint when you are about to test it, not to run`,
     `up the count. Be efficient: don't run everything blindly, reuse what you already found, drop dead leads fast, and`,
     `spend your time on the apps most likely to break rather than re-scanning ones that clearly won't.`,
+    `Keep tool output small — your context is finite and large dumps crowd out your own reasoning. Pipe noisy commands`,
+    `through head/grep/jq (e.g. a nuclei run, a crawl, a wordlist scan), ask for only the fields you need, and don't cat`,
+    `whole bundles or responses into view: fetch proof with operator_http_request, which keeps the full exchange for you.`,
     ``,
     `Dig into what the application does — don't stop at its front door. Most real bugs live in the functionality:`,
     `authenticated flows, multi-step business logic, object references (IDOR), file handling, state-changing actions —`,
@@ -316,6 +333,8 @@ export async function start(id: string): Promise<void> {
     // the engine opens a provider-choice form the agent can't answer (nobody is here), so it burns
     // turns. Off, the agent relies on its own tools and knowledge instead.
     websearch: false,
+    // Keep each tool result lean in the model's context (see TOOL_OUTPUT_LIMITS).
+    tool_output: TOOL_OUTPUT_LIMITS,
     // subagent_depth stays at the engine default; the real limit on a swarm is the live cap
     // operator keeps on how many subagents run at once (MAX_SUBAGENTS).
     permissions: [

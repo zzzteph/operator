@@ -1,7 +1,7 @@
 // The briefing must carry the pentest doctrine ported from artex: breadth-then-focus, a measured
 // impact on findings, and an adversarial self-check before recording one. Run:
 //   OPERATOR_DB=<scratch>/x.db bun run test/briefing.ts
-import { briefing } from "../src/orchestrator";
+import { briefing, TOOL_OUTPUT_LIMITS } from "../src/orchestrator";
 import type { ScopeEntry } from "../src/scope";
 
 let pass = 0, fail = 0;
@@ -33,6 +33,11 @@ ok("dig into what the app does", b.includes("Dig into what the application does"
 ok("names auth-gate mechanisms incl DigiD/SAML", b.includes("DigiD") && b.includes("SAML"));
 ok("uses credentials from context to log in", b.includes("log in") && b.includes("real features"));
 ok("records 'needs credentials' instead of skipping", b.includes("needs credentials"));
+
+// keep tool output lean (context frugality)
+ok("tells the agent to keep tool output small", b.includes("Keep tool output small") && /head\/grep\/jq/.test(b));
+ok("tool-output cap is tightened below the engine default", TOOL_OUTPUT_LIMITS.max_lines <= 2000 && TOOL_OUTPUT_LIMITS.max_bytes <= 50 * 1024);
+ok("tool-output cap is never zero/absurd", TOOL_OUTPUT_LIMITS.max_lines >= 20 && TOOL_OUTPUT_LIMITS.max_bytes >= 2048);
 
 // web search is off; subagents get a cluster of applications
 ok("tells the agent there is no web search", b.includes("no web-search tool"));
