@@ -13,7 +13,7 @@ let pass = 0, fail = 0;
 const ok = (name: string, cond: boolean) => { if (cond) { pass++; } else { fail++; console.log("FAIL:", name); } };
 
 // ---- checklist shape ----
-ok("recon checklist has 6 classes", RECON_KEYS.length === 6 && RECON_KEYS.includes("subdomains") && RECON_KEYS.includes("cluster"));
+ok("recon checklist has 7 classes incl takeover", RECON_KEYS.length === 7 && RECON_KEYS.includes("subdomains") && RECON_KEYS.includes("cluster") && RECON_KEYS.includes("takeover"));
 ok("app checklist has 8 classes", APP_KEYS.length === 8 && APP_KEYS.includes("route_discovery") && APP_KEYS.includes("known_cve"));
 ok("recon and app classes don't overlap", !RECON_KEYS.some((k) => APP_KEYS.includes(k)));
 
@@ -47,8 +47,8 @@ ok("gate(correlation, after nudge): no longer blocked", !gCorrDone.blocked && gC
 ok("discovery classes include route_discovery + subdomains", isDiscoveryClass("route_discovery") && isDiscoveryClass("subdomains") && !isDiscoveryClass("injection"));
 ok("discovery: bare 'nothing found' is rejected", !discoveryEvidenceOk("nothing found"));
 ok("discovery: empty is rejected", !discoveryEvidenceOk("") && !discoveryEvidenceOk(undefined));
-ok("discovery: tool + count passes", discoveryEvidenceOk("ffuf: 4714 paths from a wordlist, 3 found"));
-ok("discovery: subfinder count passes", discoveryEvidenceOk("subfinder found 212 subdomains, 41 live"));
+ok("discovery: tool + count passes", discoveryEvidenceOk("ffuf: 5000 paths from a wordlist, 3 found"));
+ok("discovery: subfinder count passes", discoveryEvidenceOk("subfinder found 300 subdomains, 40 live"));
 ok("discovery: scale noun + number passes", discoveryEvidenceOk("tested 320 parameters, none reflected"));
 ok("discovery: words with no number are rejected", !discoveryEvidenceOk("ran ffuf against the wordlist, clean"));
 
@@ -163,6 +163,20 @@ const gCredsDone = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["po
   targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }, { credsNudged: true });
 ok("gate(credentials, after nudge): proceeds to correlation", gCredsDone.kind === "correlation");
 ok("gate(no creds gap): skips straight to correlation", coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }).kind === "correlation");
+
+// ---- recon surfacing gate: recon that found many hosts must record them as assets ----
+const reconDone = () => RECON_KEYS.reduce((o, k) => { o[k] = true; return o; }, {} as Record<string, boolean>);
+const stBase = (claimedHosts: number, hostAssets: number): PlanState => ({
+  reconPending: [], scopeGap: [], credsGap: [], claimedHosts, hostAssets,
+  targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }] }],
+});
+void reconDone;
+const gIngest = coverageGate(stBase(640, 20));
+ok("gate(recon_ingest): claimed>>recorded blocks with kind recon_ingest", gIngest.blocked && gIngest.kind === "recon_ingest");
+ok("gate(recon_ingest): message names both numbers + the tool", gIngest.message!.includes("640") && gIngest.message!.includes("20") && gIngest.message!.includes("operator_asset_record"));
+ok("gate(recon_ingest): recording enough hosts clears it", coverageGate(stBase(640, 360)).kind !== "recon_ingest");
+ok("gate(recon_ingest): small scope (few claimed) never fires", coverageGate(stBase(10, 0)).kind !== "recon_ingest");
+ok("gate(recon_ingest): fires before testing/scope/correlation", coverageGate({ ...stBase(500, 5), targets: [{ id: "t1", name: "p", covered: ["route_discovery"], pending: ["injection"] }] }).kind === "recon_ingest");
 
 // ---- auth-posture gate: no target may finish with an undecided ("unknown") posture ----
 const gAuthUnknown = coverageGate({ reconPending: [], scopeGap: [], targets: [

@@ -989,6 +989,30 @@ function hostKey(h: string): string {
   s = s.split("/")[0]!.split("?")[0]!.split("#")[0]!.replace(/\.$/, "").replace(/:\d+$/, "");
   return s;
 }
+/** How many in-scope hosts are actually tracked in the asset graph (distinct host-kind assets).
+ *  The denominator for the recon surfacing gate: recon that never lands here is invisible. */
+export function countHostAssets(sessionId: string): number {
+  const row = open().query(`SELECT COUNT(DISTINCT value) AS n FROM assets WHERE session_id=? AND kind IN ('host','subdomain')`).get(sessionId) as { n: number } | null;
+  return row?.n ?? 0;
+}
+/** The largest host count the agent's own recon evidence claims — parsed from the recon cells'
+ *  text ("640 live hosts", "2,000 resolved", "180 subdomains"). Used only to compare against what
+ *  it actually recorded; operator can't independently know the true count, so it holds the agent to
+ *  its own numbers. "live" wins over "resolved"/"subdomains" when several appear in one cell. */
+export function maxClaimedHosts(cells: { class: string; evidence?: string | null; note?: string | null }[]): number {
+  let best = 0;
+  const re = /(\d[\d,]*)\s*(live|resolved|unique)?\s*(?:in-scope\s+)?(hosts?|subdomains?)\b/gi;
+  for (const c of cells) {
+    const text = `${c.evidence ?? ""} ${c.note ?? ""}`;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text))) {
+      const n = parseInt(m[1]!.replace(/,/g, ""), 10);
+      if (Number.isFinite(n)) best = Math.max(best, n);
+    }
+  }
+  return best;
+}
+
 /** Distinct (method + path) HTTP exchanges per exact host — the real-interaction signal behind the
  *  coverage gate's depth floor. Keyed by full host so it credits only the app actually hit. Re-hitting
  *  one URL counts once, so "depth" means breadth of surface exercised, not a retry loop. */
@@ -1060,6 +1084,8 @@ export function planView(sessionId: string) {
       cells: t.cells.map((c) => ({ class: c.class, outcome: c.outcome })),
     })),
     scopeGap, credsGap,
+    claimedHosts: maxClaimedHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),
+    hostAssets: countHostAssets(sessionId),
   };
   return {
     phase: derivePhase(state),

@@ -141,6 +141,13 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `    specs/docs, source-control and backup artifacts, config/secret files and common endpoints. Run it early on`,
     `    every target (and on any new host) — it turns up pages and specs that are neither linked nor in the UI, and`,
     `    its hits feed straight into operator_ingest_spec and your frontier.`,
+    `  • operator_asset_record to put what recon finds into the asset graph — in-scope hosts (kind "host"), endpoints`,
+    `    and urls — in bulk. This is how discovery becomes tracked, browsable, testable surface instead of a scratch`,
+    `    file; record every live and resolved host, not just the ones you test first.`,
+    `  • operator_check_takeover to test hosts for subdomain takeover / dangling DNS — it fetches each and matches the`,
+    `    response against cloud-provider "unclaimed resource" fingerprints (S3, GitHub Pages, Heroku, Fastly, Azure,`,
+    `    Netlify, Vercel, Shopify, Zendesk…). Run it over resolved-but-not-live and dangling-CNAME hosts; a hit is a`,
+    `    subdomain finding to confirm and record.`,
     `  • operator_finding_record for anything you confirm, linked to its hypothesis, citing those exchange ids, with`,
     `    numbered steps to reproduce and a measured impact — the attacker's result as a number with its denominator`,
     `    ("3 of 20 payloads returned another tenant's rows; 17 rejected", "commands run: 2, output returned: yes") and`,
@@ -181,12 +188,17 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `  1. RECON. Enumerate the surface (the discovery steps above) — run operator_probe_paths on each live app to`,
     `     catch unlinked admin pages, API specs and source/backup artifacts — and record each recon check on target`,
     `     "recon" with operator_coverage_record: ${plan.RECON_KEYS.join(", ")}. A clean discovery result (subdomains,`,
-    `     route_discovery, wayback, js_secrets…) must say what you enumerated and how many — e.g. "ffuf: 4714 paths,`,
-    `     3 found" — not a bare "nothing found". Then group the live in-scope apps into targets with`,
-    `     operator_target_add — one per application or per cluster of identical apps, NOT one per raw host (a whole`,
-    `     range of the same product is one target). Do this across EVERY domain in scope, not just the first few you`,
-    `     look at: the run will not finish while an in-scope domain has no target, so enumerate each and register its`,
-    `     live apps (or add one target noting a domain has no reachable in-scope app).`,
+    `     route_discovery, wayback, js_secrets…) must say what you enumerated and how many — e.g. "ffuf: 5000 paths,`,
+    `     3 found" — not a bare "nothing found". RECORD WHAT YOU FIND: every live and resolved in-scope host goes into`,
+    `     operator_asset_record (kind "host", in bulk — one call takes the whole list). A host left in a scratch file is`,
+    `     invisible — not in the report, not testable, lost. The run will not finish while recon claims far more hosts`,
+    `     than you recorded. Then run the takeover class: check resolved-but-not-live hosts and dangling CNAMEs with`,
+    `     operator_check_takeover — a host still pointed at a deleted S3 bucket / GitHub Pages / Heroku app is a`,
+    `     subdomain takeover, and that is a finding. Then group the live apps into targets with operator_target_add —`,
+    `     one per application or per cluster of identical apps, NOT one per raw host (a whole range of the same product`,
+    `     is one target) — but clustering is for TESTING, not a reason to discard hosts: record them all first. Do this`,
+    `     across EVERY domain in scope, not just the first few: the run will not finish while an in-scope domain has no`,
+    `     target, so enumerate each and register its live apps (or add one target noting a domain has no reachable app).`,
     `  2. TESTING. Work the targets one at a time. FIRST open each web app in a real browser with operator_browser_map`,
     `     — ALWAYS for a single-page app: curl sees only the empty JS shell, while the browser renders it, runs its JS`,
     `     and hands back the API calls it actually fires, its forms, in-app routes and object ids, with a screenshot of`,
@@ -598,7 +610,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
             !(t.mapped || (t.exchanges ?? 0) >= plan.DEPTH_MIN_EXCHANGES)).length;
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",") +
-            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}`;
+            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;

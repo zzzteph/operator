@@ -1516,6 +1516,7 @@ function describe(e) {
   if (t === "intent.close") return ["ok", `Frontier · intent ${p.result === "refuted" ? "refuted" : "done"}`];
   if (t === "spec.ingest") return ["tool", `Ingested ${esc(p.kind || "")} spec · <b>${num(p.endpoints || 0)}</b> endpoint(s), ${num(p.objects || 0)} IDOR object(s) → frontier`];
   if (t === "probe.paths") return ["tool", `Probed <b>${num(p.sent || 0)}</b> known paths on <span class="mono">${esc(short(p.base || "", 120))}</span> · <b>${num(p.hits || 0)}</b> exist`];
+  if (t === "recon.takeover") return [p.hits ? "finding" : "tool", `Takeover check · <b>${num(p.checked || 0)}</b> host(s)${p.hits ? ` · <b>${num(p.hits)}</b> likely takeover${p.services && p.services.length ? ` <span class="muted">(${esc(p.services.filter(Boolean).join(", "))})</span>` : ""}` : " · none"}`];
   if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
@@ -1542,6 +1543,7 @@ function describe(e) {
   if (t === "guard.coverage" && p.kind === "credentials") return ["warn", `<b>Said DONE with apps only tested unauthenticated</b> — sent it back to exhaust the pre-auth surface and record what credentials it needs`];
   if (t === "guard.coverage" && p.kind === "auth") return ["warn", `<b>Said DONE with apps whose auth posture is undecided</b> — sent it back to decide each (unauthenticated / credentialed / auth_wall) before finishing`];
   if (t === "guard.coverage" && p.kind === "depth") return ["warn", `<b>Said DONE with apps marked covered but barely tested</b> — sent it back to open each in a browser and exercise its real features, not just the front door`];
+  if (t === "guard.coverage" && p.kind === "recon_ingest") return ["warn", `<b>Recon found far more hosts than it recorded</b> — sent it back to put every live/resolved host into the asset graph before moving on`];
   if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
   if (t === "guard.verify") return ["warn", `<b>Said DONE with ${num(p.unverified || 0)} finding(s) unverified</b> — sent it back to verify each against the oracle`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];

@@ -21,6 +21,7 @@ import {
   derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, type Phase,
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
+import { looksLikeTakeover } from "./takeover.ts";
 import { ingest } from "./spec.ts";
 import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
 import { KNOWN_PATHS } from "./wordlist.ts";
@@ -295,6 +296,43 @@ server.registerTool("probe_paths", {
   hits.sort((a, b) => a.status - b.status || a.path.localeCompare(b.path));
   const lines = hits.map((h) => `  ${String(h.status).padStart(3)}  ${h.path}  (${fmtBytes(h.bytes)})${h.note === "ok" ? "" : " — " + h.note}`).join("\n");
   return ok(`probed ${sent} paths on ${root}, ${hits.length} exist:\n${lines}\n\nPull any API spec with operator_ingest_spec, open admin/debug pages, and test each hit as a lead.`);
+});
+
+server.registerTool("check_takeover", {
+  title: "Check hosts for subdomain takeover / dangling DNS",
+  description: "Fetch each in-scope host and check its response against a built-in list of cloud-provider " +
+    "'unclaimed resource' fingerprints (S3, GitHub Pages, Heroku, Fastly, Azure, Netlify, Vercel, Shopify, " +
+    "Zendesk, and more). A match means the host still points at a service whose resource is gone — a likely " +
+    "subdomain takeover. Run it across the hosts recon turned up, especially resolved-but-not-live and dangling " +
+    "CNAME candidates — that is where subdomain findings hide. A hit is a lead to confirm (is the resource " +
+    "claimable?) and then record with operator_finding_record, not an automatic finding.",
+  inputSchema: {
+    hosts: z.array(z.string()).min(1).max(100).describe("Hosts or URLs to check, e.g. [\"dev.example.com\", \"https://old.example.com\"]"),
+  },
+}, async ({ hosts }) => {
+  const results: { host: string; status: number; service?: string; takeover: boolean; note: string }[] = [];
+  let checked = 0;
+  for (const h of hosts) {
+    const url = /^https?:\/\//i.test(h) ? h : `https://${h.replace(/\/+$/, "")}/`;
+    if (!inScope(url, scopeNow())) { results.push({ host: h, status: 0, takeover: false, note: "out of scope — skipped" }); continue; }
+    try {
+      const x = await sendHttp({ url, method: "GET", timeoutMs: 8000 });
+      checked++;
+      const v = looksLikeTakeover(x.status, x.response ?? "");
+      results.push({ host: h, status: x.status ?? 0, service: v.service, takeover: v.takeover, note: v.reason });
+    } catch { results.push({ host: h, status: 0, takeover: false, note: "no answer / timeout" }); }
+  }
+  const hits = results.filter((r) => r.takeover);
+  // Record every checked host as an asset (so the check surfaces the hosts too); flag the hits.
+  const assets = results.filter((r) => r.status || r.takeover).map((r) => ({
+    kind: "host", value: r.host.replace(/^https?:\/\//i, "").replace(/\/.*$/, ""),
+    meta: { via: "check_takeover", status: r.status, takeover: r.takeover, service: r.service },
+  }));
+  if (assets.length) store.recordAssets(SESSION!, assets);
+  store.logEvent(SESSION!, "recon.takeover", { checked, hits: hits.length, services: [...new Set(hits.map((h) => h.service))] }, "check_takeover");
+  if (!hits.length) return ok(`checked ${checked} host(s) for takeover; no unclaimed-service fingerprints matched. (Resolved-but-not-live hosts and dangling CNAMEs are still worth a manual look.)`);
+  const lines = hits.map((h) => `  ${h.host} → ${h.service} (${h.status || "no status"}) — ${h.note}`).join("\n");
+  return ok(`checked ${checked} host(s); ${hits.length} likely subdomain takeover(s):\n${lines}\n\nConfirm each is claimable (can you register the resource the host points at?), then record it with operator_finding_record.`);
 });
 
 // The operator can edit scope while a run is going. The briefing only carries the
@@ -655,7 +693,7 @@ server.registerTool("coverage_record", {
   if (outcome === "clean" && !recon && isAuthSensitiveClass(cls) && looksLikeAuthWall(evidence))
     return refuse(`that evidence is an authentication wall (a 401/403 / "requires login"), which does NOT prove ${cls} is clean — you never got in to test it. Record it as outcome 'blocked' (and operator_need_credentials for this app) if you have no credentials, or actually authenticate and test the object/role, then mark clean. A real clean needs evidence of a test performed WITH access, e.g. "as user A, requested user B's 40 object ids, none returned".`);
   if (outcome === "clean" && isDiscoveryClass(cls) && !discoveryEvidenceOk(evidence))
-    return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 4714 paths from a wordlist, 3 found" or "subfinder: 212 subdomains, 41 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
+    return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 5000 paths from a wordlist, 3 found" or "subfinder: 300 subdomains, 40 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
   if (outcome === "na" && !note?.trim())
     return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
   if (outcome === "blocked") store.setTargetAuthState(SESSION!, target, "auth_wall");

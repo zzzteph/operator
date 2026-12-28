@@ -47,6 +47,7 @@ export const RECON_CLASSES: RiskClass[] = [
   { key: "ports", label: "Port & service scan" },
   { key: "wayback", label: "Historical URLs (Wayback / CDX)" },
   { key: "js_secrets", label: "JS / static assets / leaked secrets" },
+  { key: "takeover", label: "Subdomain takeover / dangling DNS" },
   { key: "cluster", label: "Fingerprint & group hosts into apps" },
 ];
 
@@ -99,7 +100,15 @@ export interface PlanState {
   targets: TargetCoverage[];  // real targets (recon excluded)
   scopeGap?: string[];        // in-scope domains with no registered target (breadth blind spots)
   credsGap?: string[];        // app names behind an auth wall, tested only unauthenticated (names)
+  claimedHosts?: number;      // most live/resolved hosts the agent's own recon evidence claims to have found
+  hostAssets?: number;        // in-scope hosts actually recorded in the asset graph (operator_asset_record)
 }
+
+// Below this many claimed hosts the surfacing gate stays quiet — a small scope doesn't need the
+// push. Above it, the recorded host assets must be at least this fraction of what recon claims, or
+// the discovery is trapped in a scratch file instead of being tracked, browsable and testable.
+export const RECON_INGEST_MIN = 25;
+export const RECON_INGEST_FRACTION = 0.5;
 
 // An application needs credentials when its core is behind a login it couldn't get past: it was flagged
 // auth_wall, or an auth-sensitive class on it is blocked. These apps were tested only at the pre-auth
@@ -234,6 +243,24 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
       bits.push(`group the live in-scope apps you found into targets with operator_target_add — one per application or per cluster of like apps, not one per raw host`);
     }
     return { phase, blocked: true, kind: "recon", message: `Recon is not complete. ${bits.join("; and ")}.` };
+  }
+  // SURFACING: recon is done on paper, but the hosts it found have to live in the asset graph, not a
+  // scratch file. On a large scope the agent can resolve thousands of names and hundreds of live
+  // hosts yet record only a couple dozen as assets — the discovery gets summarised in a sentence and
+  // thrown away, invisible to the UI, the report and the frontier. If the agent's own recon claims
+  // many hosts but few are recorded as assets, block and make it ingest them with operator_asset_record.
+  const claimed = st.claimedHosts ?? 0;
+  const recorded = st.hostAssets ?? 0;
+  if (claimed >= RECON_INGEST_MIN && recorded < Math.floor(claimed * RECON_INGEST_FRACTION)) {
+    return {
+      phase, blocked: true, kind: "recon_ingest",
+      message: `Recon found about ${claimed} hosts but only ${recorded} are recorded as assets — the rest are` +
+        ` trapped in a scratch file, invisible to the report and to per-host testing. Record every live and` +
+        ` resolved in-scope host with operator_asset_record (kind "host", in bulk — one call takes the whole` +
+        ` list), so each becomes tracked surface you can browse, cluster and test. Do not collapse hundreds of` +
+        ` hosts into a handful of targets and discard the rest: a forgotten dev/staging host or a dangling CNAME` +
+        ` is exactly where a subdomain finding hides.`,
+    };
   }
   if (phase === "testing") {
     const stillPending = st.targets.filter((t) => t.pending.length > 0);
