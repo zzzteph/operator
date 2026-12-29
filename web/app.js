@@ -1783,6 +1783,22 @@ function bindCopy(root) {
     };
   });
 }
+// A compact per-asset triage line from its recon meta (set by the sweep / takeover check):
+// HTTP status, a live/takeover badge, the page title and a tech fingerprint — so the breadth
+// operator probed is legible at a glance, not just a column of bare hostnames.
+function assetTriage(r) {
+  let m = r.meta || r.meta_json || {};
+  if (typeof m === "string") { try { m = JSON.parse(m || "{}"); } catch { m = {}; } }
+  if (!m || typeof m !== "object") return "";
+  const bits = [];
+  if (m.takeover) bits.push(`<span class="pill sq warn">takeover${m.service ? ` · ${esc(String(m.service))}` : ""}</span>`);
+  else if (m.live === false) bits.push(`<span class="pill sq">dead</span>`);
+  else if (m.hit) bits.push(`<span class="pill sq ok">hit</span>`);
+  if (m.status) bits.push(`<b>${num(m.status)}</b>`);
+  if (m.title) bits.push(esc(short(String(m.title), 60)));
+  if (m.tech) bits.push(`<span class="muted">${esc(short(String(m.tech), 50))}</span>`);
+  return bits.join(" · ") || (m.via ? `<span class="muted">${esc(String(m.via))}</span>` : "");
+}
 function renderEndpoints(b) {
   const kinds = () => Object.keys(cur.counts.assetsByKind || {}).sort();
   const t = dataTable(b, {
@@ -1792,6 +1808,7 @@ function renderEndpoints(b) {
     cols: [
       { h: "Kind", sort: "kind", dir: "asc", cls: "nowrap", c: (r) => `<span class="pill sq">${esc(r.kind)}</span>` },
       { h: "Value", sort: "value", dir: "asc", cls: "cell-clip", c: (r) => `<span class="url" title="${esc(r.value)}">${esc(r.value)}</span>` },
+      { h: "Triage", hideSm: true, cls: "cell-clip muted", c: (r) => assetTriage(r) },
       { h: "Seen", sort: "created", dir: "desc", right: true, hideSm: true, cls: "right nowrap muted", c: (r) => rel(r.created_at) },
     ],
   });

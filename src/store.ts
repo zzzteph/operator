@@ -710,6 +710,26 @@ export function recordAssets(sessionId: string, items: { kind: string; value: st
   return tx(items);
 }
 
+/** Like recordAssets, but on a duplicate (session,kind,value) it MERGES the new meta over the
+ *  existing one (json_patch: new keys win, old keys kept) instead of ignoring the row. Recon
+ *  enumeration records a host with little or no meta; a later sweep re-records the same host with
+ *  live/status/title/tech — with plain INSERT OR IGNORE that enrichment was silently dropped, so the
+ *  asset graph showed bare hostnames for thousands of hosts operator had actually probed. This path
+ *  lets the sweep's per-host triage land on the host that enumeration already put in the graph. */
+export function recordAssetsMerge(sessionId: string, items: { kind: string; value: string; meta?: unknown }[]): number {
+  const d = open();
+  const stmt = d.query(`INSERT INTO assets (id,session_id,kind,value,meta_json,created_at)
+                        VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(session_id,kind,value) DO UPDATE SET
+                          meta_json = json_patch(COALESCE(NULLIF(meta_json,''),'{}'), excluded.meta_json)`);
+  const tx = d.transaction((rows: typeof items) => {
+    let n = 0;
+    for (const r of rows) { stmt.run(uid("ast"), sessionId, r.kind, r.value, JSON.stringify(r.meta ?? {}), now()); n++; }
+    return n;
+  });
+  return tx(items);
+}
+
 // ---- scale-ready filtered + paginated reads (server-side; the UI never holds 10k rows) ----
 export interface PageQuery { q?: string; status?: string; severity?: string; kind?: string; limit?: number; offset?: number; sort?: string; dir?: string; }
 

@@ -264,5 +264,14 @@ ok("store: planView exposes claimedLiveHosts + touchedHosts in state", (() => {
   return typeof st.claimedLiveHosts === "number" && typeof st.touchedHosts === "number" && st.touchedHosts >= 2;
 })());
 
+// recordAssetsMerge: a later sweep enriches a host enumeration already recorded, not a dropped dup
+store.recordAssets(sid, [{ kind: "host", value: "merge.example.com", meta: { via: "subfinder", resolved: true } }]);
+store.recordAssetsMerge(sid, [{ kind: "host", value: "merge.example.com", meta: { via: "sweep", live: true, status: 200, title: "Home" } }]);
+const mrows = store.queryAssets(sid, { kind: "host", q: "merge.example.com", limit: 10 }).rows as any[];
+const mmeta = JSON.parse((mrows.find((a) => a.value === "merge.example.com")?.meta_json) || "{}");
+ok("store: merge lands the sweep triage on the existing host", mmeta.via === "sweep" && mmeta.live === true && mmeta.status === 200 && mmeta.title === "Home");
+ok("store: merge keeps prior meta keys it didn't touch", mmeta.resolved === true);
+ok("store: merge leaves a single row (no duplicate asset)", mrows.filter((a) => a.value === "merge.example.com").length === 1);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

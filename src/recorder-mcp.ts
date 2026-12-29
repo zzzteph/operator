@@ -388,10 +388,11 @@ server.registerTool("sweep", {
       const hit = sweepHit(chk, got.status, got.response, marker);
       // A light exchange per live host: real evidence, and the per-host "touched" signal the gate reads.
       store.recordExchange({ sessionId: SESSION!, ...got, response: got.response.slice(0, 4000) });
-      store.recordAssets(SESSION!, [{ kind: "host", value: hk, meta: { via: "sweep", live: true, status: got.status, title, tech, hit } }]);
+      // Merge, so the triage lands on a host enumeration already recorded (else it would be dropped).
+      store.recordAssetsMerge(SESSION!, [{ kind: "host", value: hk, meta: { via: "sweep", live: true, status: got.status, title, tech, hit } }]);
       if (hit) hits.push({ host: hk, status: got.status, title });
     } else {
-      store.recordAssets(SESSION!, [{ kind: "host", value: hk, meta: { via: "sweep", live: false } }]);
+      store.recordAssetsMerge(SESSION!, [{ kind: "host", value: hk, meta: { via: "sweep", live: false } }]);
     }
   }
   if (live.length) store.setTargetHosts(SESSION!, target, live, "add");
