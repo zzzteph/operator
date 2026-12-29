@@ -948,6 +948,22 @@ export function setAppMap(sessionId: string, id: string, m: { features?: AppFeat
     .run(JSON.stringify(features), JSON.stringify(objects), JSON.stringify(roles), auth, now(), sessionId, id);
   return true;
 }
+/** Attach hosts to a target's structured membership (hosts_json), deduped and host-normalised so
+ *  they match exchange hosts for the depth/sweep signals. mode "add" extends, "replace" overwrites.
+ *  Returns the new member count, or -1 if the target is unknown. This closes the gap where cluster
+ *  targets carried only a count in their NAME ("WordPress x46") and an empty host list, so the plan,
+ *  the report and the gates could not see — or measure exploration against — the hosts they span. */
+export function setTargetHosts(sessionId: string, id: string, hosts: string[], mode: "add" | "replace" = "add"): number {
+  const d = open();
+  const row = d.query(`SELECT hosts_json FROM targets WHERE session_id=? AND id=?`).get(sessionId, id) as { hosts_json: string } | null;
+  if (!row) return -1;
+  const cur = mode === "replace" ? [] : (() => { try { const v = JSON.parse(row.hosts_json || "[]"); return Array.isArray(v) ? v as string[] : []; } catch { return []; } })();
+  const seen = new Set(cur.map(hostKey));
+  const out = [...cur];
+  for (const h of hosts) { const k = hostKey(h); if (k && !seen.has(k)) { seen.add(k); out.push(k); } }
+  d.query(`UPDATE targets SET hosts_json=?, updated_at=? WHERE session_id=? AND id=?`).run(JSON.stringify(out), now(), sessionId, id);
+  return out.length;
+}
 /** Set just the auth posture (e.g. operator_need_credentials marking an app auth-walled). */
 export function setTargetAuthState(sessionId: string, id: string, authState: string): boolean {
   if (!AUTH_STATES.includes(authState as AuthState)) return false;
@@ -1011,6 +1027,32 @@ export function maxClaimedHosts(cells: { class: string; evidence?: string | null
     }
   }
   return best;
+}
+
+/** The largest LIVE-host count the agent's recon evidence claims — like maxClaimedHosts, but only
+ *  counts numbers qualified as "live" ("2,964 live hosts", "258 live web hosts"). This is the real
+ *  explorable surface (httpx-live), and the denominator for the breadth-sweep gate: a mass scope
+ *  resolves many names but only the live ones are worth touching. Returns 0 when recon never stated
+ *  a live count — the gate then stays quiet rather than guess a denominator. */
+export function maxClaimedLiveHosts(cells: { class: string; evidence?: string | null; note?: string | null }[]): number {
+  let best = 0;
+  const re = /(\d[\d,]*)\s*live\s+(?:in-scope\s+)?(?:web\s+)?hosts?\b/gi;
+  for (const c of cells) {
+    const text = `${c.evidence ?? ""} ${c.note ?? ""}`;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text))) {
+      const n = parseInt(m[1]!.replace(/,/g, ""), 10);
+      if (Number.isFinite(n)) best = Math.max(best, n);
+    }
+  }
+  return best;
+}
+/** How many distinct in-scope hosts operator actually touched (made ≥1 HTTP exchange to). The
+ *  numerator for the breadth-sweep gate: recon that claims N live hosts but touches a handful has
+ *  explored the perimeter, not the hosts. operator_sweep records a light exchange per live host, so
+ *  sweeping a cluster moves this number by the cluster's size. */
+export function touchedHosts(sessionId: string): number {
+  return exchangeHostHits(sessionId).size;
 }
 
 /** Distinct (method + path) HTTP exchanges per exact host — the real-interaction signal behind the
@@ -1086,6 +1128,8 @@ export function planView(sessionId: string) {
     scopeGap, credsGap,
     claimedHosts: maxClaimedHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),
     hostAssets: countHostAssets(sessionId),
+    claimedLiveHosts: maxClaimedLiveHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),
+    touchedHosts: exByHost.size,
   };
   return {
     phase: derivePhase(state),

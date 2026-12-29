@@ -22,6 +22,7 @@ import {
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
+import { extractTitle, fingerprintTech, sweepHit } from "./sweep.ts";
 import { ingest } from "./spec.ts";
 import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
 import { KNOWN_PATHS } from "./wordlist.ts";
@@ -333,6 +334,95 @@ server.registerTool("check_takeover", {
   if (!hits.length) return ok(`checked ${checked} host(s) for takeover; no unclaimed-service fingerprints matched. (Resolved-but-not-live hosts and dangling CNAMEs are still worth a manual look.)`);
   const lines = hits.map((h) => `  ${h.host} → ${h.service} (${h.status || "no status"}) — ${h.note}`).join("\n");
   return ok(`checked ${checked} host(s); ${hits.length} likely subdomain takeover(s):\n${lines}\n\nConfirm each is claimable (can you register the resource the host points at?), then record it with operator_finding_record.`);
+});
+
+server.registerTool("sweep", {
+  title: "Sweep a cluster of hosts with one check",
+  description: "Breadth over a cluster: run ONE check across EVERY host you pass, cheaply, and record per-host " +
+    "results. For each in-scope host operator sends the request and records whether it is live (with its status, " +
+    "page title and a tech fingerprint), attaches the live hosts to the target as members, and flags the hosts that " +
+    "match the check. This is how you turn \"46 WordPress hosts\" into 46 real outcomes instead of testing one and " +
+    "asserting the rest — the live breadth a mass scope is about. Run it with check \"probe\" first to triage a cluster " +
+    "(live/title/tech), then \"path\" or \"contains\" for a stack-wide check (e.g. /server-status, /wp-json/wp/v2/users, " +
+    "a Drupal CHANGELOG string). Then deep-dive the interesting hits with operator_http_request / operator_browser_map " +
+    "and record findings. It records a light exchange per live host, so the plan's per-host coverage reflects what you " +
+    "actually touched.",
+  inputSchema: {
+    target: z.string().describe("Target id (operator_target_add) these hosts belong to — live ones are attached to it"),
+    hosts: z.array(z.string()).min(1).max(400).describe("Hosts/urls to sweep, e.g. a cluster's members"),
+    check: z.enum(["probe", "path", "contains"]).optional()
+      .describe("probe (default): GET / and triage. path: GET `path` on each host, hit = 2xx/401/403. contains: GET `path`, hit = response contains `marker`."),
+    path: z.string().optional().describe("Root-relative path for check=path/contains, e.g. /wp-json/wp/v2/users"),
+    marker: z.string().optional().describe("For check=contains: substring that marks a hit, e.g. '\"slug\":'"),
+    scheme: z.enum(["https", "http", "both"]).optional().describe("Default https; both tries https then http."),
+  },
+}, async ({ target, hosts, check, path, marker, scheme }) => {
+  const t = store.getTarget(SESSION!, target);
+  if (!t) return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  const chk = check ?? "probe";
+  if (chk === "contains" && !marker) return refuse(`check "contains" needs a marker (the substring that means a hit).`);
+  const rel = chk === "probe" ? "/" : (path ? (path.startsWith("/") ? path : "/" + path) : "/");
+  const schemes = scheme === "http" ? ["http"] : scheme === "both" ? ["https", "http"] : ["https"];
+  const live: string[] = [];
+  const hits: { host: string; status: number; title: string }[] = [];
+  let checked = 0, liveN = 0, oos = 0;
+  const seen = new Set<string>();
+  for (const raw of hosts) {
+    const hk = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").replace(/:\d+$/, "").trim().toLowerCase();
+    if (!hk || seen.has(hk)) continue;
+    seen.add(hk);
+    let got: Awaited<ReturnType<typeof sendHttp>> | null = null;
+    let anyInScope = false;
+    for (const s of schemes) {
+      const url = /^https?:\/\//i.test(raw) ? raw : `${s}://${hk}${rel}`;
+      if (!inScope(url, scopeNow())) continue;
+      anyInScope = true;
+      try { got = await sendHttp({ url, method: "GET", timeoutMs: 8000 }); break; } catch { /* try next scheme */ }
+    }
+    if (!anyInScope) { oos++; continue; }
+    checked++;
+    if (got && got.status) {
+      liveN++; live.push(hk);
+      const title = extractTitle(got.response);
+      const tech = fingerprintTech(got.response);
+      const hit = sweepHit(chk, got.status, got.response, marker);
+      // A light exchange per live host: real evidence, and the per-host "touched" signal the gate reads.
+      store.recordExchange({ sessionId: SESSION!, ...got, response: got.response.slice(0, 4000) });
+      store.recordAssets(SESSION!, [{ kind: "host", value: hk, meta: { via: "sweep", live: true, status: got.status, title, tech, hit } }]);
+      if (hit) hits.push({ host: hk, status: got.status, title });
+    } else {
+      store.recordAssets(SESSION!, [{ kind: "host", value: hk, meta: { via: "sweep", live: false } }]);
+    }
+  }
+  if (live.length) store.setTargetHosts(SESSION!, target, live, "add");
+  store.logEvent(SESSION!, "recon.sweep", { target, checked, live: liveN, hits: hits.length, check: chk, path: chk === "probe" ? undefined : rel }, "sweep");
+  const oosNote = oos ? ` (${oos} out of scope, skipped)` : "";
+  if (chk === "probe")
+    return ok(`swept ${checked} host(s)${oosNote}: ${liveN} live, attached to "${t.name}". Per-host status/title/tech are recorded as assets. ` +
+      `Now run targeted sweeps (check "path"/"contains") for this stack's known endpoints, and deep-dive the ones worth a closer look.`);
+  if (!hits.length)
+    return ok(`swept ${checked} host(s)${oosNote} for ${rel}: ${liveN} live, 0 matched. Live hosts are attached to "${t.name}".`);
+  const lines = hits.slice(0, 40).map((h) => `  ${String(h.status).padStart(3)}  ${h.host}${h.title ? `  — ${h.title}` : ""}`).join("\n");
+  return ok(`swept ${checked} host(s)${oosNote} for ${rel}: ${liveN} live, ${hits.length} matched:\n${lines}${hits.length > 40 ? `\n  … +${hits.length - 40} more` : ""}\n\n` +
+    `Each match is a lead — confirm the impact on a few, then operator_finding_record (cite the host). A bug that replays across the cluster is one finding noting all affected hosts.`);
+});
+
+server.registerTool("target_hosts", {
+  title: "Attach hosts to a target",
+  description: "Add hosts to a target's structured membership — the host set the plan board and the report show, and " +
+    "the depth/breadth gates measure exploration against. Use it to assign a cluster's hosts to their target when you " +
+    "didn't pass them at creation, or to move late-discovered hosts onto the right target. operator_sweep attaches live " +
+    "hosts automatically, so reach for this mainly to record membership you already know.",
+  inputSchema: {
+    target: z.string().describe("Target id from operator_target_add"),
+    hosts: z.array(z.string()).min(1).max(5000).describe("Hosts/urls that belong to this target"),
+    mode: z.enum(["add", "replace"]).optional().describe("add (default) extends the set; replace overwrites it"),
+  },
+}, async ({ target, hosts, mode }) => {
+  const n = store.setTargetHosts(SESSION!, target, hosts, mode ?? "add");
+  if (n < 0) return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  store.logEvent(SESSION!, "target.hosts", { target, added: hosts.length, total: n }, "target_hosts");
+  return ok(`"${store.getTarget(SESSION!, target)?.name ?? target}" now has ${n} host(s) attached. Sweep them with operator_sweep so each is actually probed, not just listed.`);
 });
 
 // The operator can edit scope while a run is going. The briefing only carries the

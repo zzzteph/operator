@@ -148,6 +148,13 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `    response against cloud-provider "unclaimed resource" fingerprints (S3, GitHub Pages, Heroku, Fastly, Azure,`,
     `    Netlify, Vercel, Shopify, Zendesk…). Run it over resolved-but-not-live and dangling-CNAME hosts; a hit is a`,
     `    subdomain finding to confirm and record.`,
+    `  • operator_sweep to EXPLORE a whole cluster: it runs one check across every host you pass, records each host's`,
+    `    live/status/title/tech, attaches the live ones to the target, and flags matches. This is how you touch hundreds`,
+    `    of live hosts cheaply instead of testing one and asserting the rest — run check "probe" to triage a cluster, then`,
+    `    "path"/"contains" for the stack's known endpoints; then deep-dive the interesting hits. The run will not finish`,
+    `    while you have touched only a fraction of the live hosts recon found.`,
+    `  • operator_target_hosts to attach a cluster's known hosts to its target when you didn't pass them at creation —`,
+    `    the membership the plan, the report and the breadth/depth gates measure (operator_sweep attaches live hosts for you).`,
     `  • operator_finding_record for anything you confirm, linked to its hypothesis, citing those exchange ids, with`,
     `    numbered steps to reproduce and a measured impact — the attacker's result as a number with its denominator`,
     `    ("3 of 20 payloads returned another tenant's rows; 17 rejected", "commands run: 2, output returned: yes") and`,
@@ -196,9 +203,14 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     operator_check_takeover — a host still pointed at a deleted S3 bucket / GitHub Pages / Heroku app is a`,
     `     subdomain takeover, and that is a finding. Then group the live apps into targets with operator_target_add —`,
     `     one per application or per cluster of identical apps, NOT one per raw host (a whole range of the same product`,
-    `     is one target) — but clustering is for TESTING, not a reason to discard hosts: record them all first. Do this`,
+    `     is one target) — but clustering is for TESTING, not a reason to discard hosts: record them all first, and attach`,
+    `     each cluster's hosts to its target (operator_target_add hosts, or operator_target_hosts). Do this`,
     `     across EVERY domain in scope, not just the first few: the run will not finish while an in-scope domain has no`,
     `     target, so enumerate each and register its live apps (or add one target noting a domain has no reachable app).`,
+    `     Then SWEEP every cluster with operator_sweep — one call probes all its hosts, records each host's status/title/tech`,
+    `     and attaches the live ones. A cluster of 200 hosts is explored by touching the 200, not by testing one and`,
+    `     asserting the rest: the run will not finish while you have sent a request to only a fraction of the live hosts`,
+    `     recon found. Breadth across the live hosts IS the work on a scope this size; depth on the interesting ones comes next.`,
     `  2. TESTING. Work the targets one at a time. FIRST open each web app in a real browser with operator_browser_map`,
     `     — ALWAYS for a single-page app: curl sees only the empty JS shell, while the browser renders it, runs its JS`,
     `     and hands back the API calls it actually fires, its forms, in-app routes and object ids, with a screenshot of`,
@@ -610,7 +622,7 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
             !(t.mapped || (t.exchanges ?? 0) >= plan.DEPTH_MIN_EXCHANGES)).length;
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",") +
-            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}`;
+            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;

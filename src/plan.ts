@@ -102,6 +102,8 @@ export interface PlanState {
   credsGap?: string[];        // app names behind an auth wall, tested only unauthenticated (names)
   claimedHosts?: number;      // most live/resolved hosts the agent's own recon evidence claims to have found
   hostAssets?: number;        // in-scope hosts actually recorded in the asset graph (operator_asset_record)
+  claimedLiveHosts?: number;  // live (httpx-reachable) hosts the agent's recon evidence claims — the explorable surface
+  touchedHosts?: number;      // distinct in-scope hosts operator actually sent an HTTP request to
 }
 
 // Below this many claimed hosts the surfacing gate stays quiet — a small scope doesn't need the
@@ -109,6 +111,13 @@ export interface PlanState {
 // the discovery is trapped in a scratch file instead of being tracked, browsable and testable.
 export const RECON_INGEST_MIN = 25;
 export const RECON_INGEST_FRACTION = 0.5;
+
+// Breadth-sweep floor. Below this many claimed LIVE hosts the sweep gate stays quiet. Above it, the
+// agent must have actually touched (sent an HTTP request to) at least this fraction of the live
+// hosts recon found — otherwise it clustered a few hundred hosts into a handful of targets, tested
+// one host per cluster, and left the rest live-but-unprobed. Recording a host is not exploring it.
+export const SWEEP_MIN = 25;
+export const SWEEP_FRACTION = 0.5;
 
 // An application needs credentials when its core is behind a login it couldn't get past: it was flagged
 // auth_wall, or an auth-sensitive class on it is blocked. These apps were tested only at the pre-auth
@@ -224,7 +233,7 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export type GateKind = "recon" | "testing" | "scope" | "credentials" | "correlation";
+export type GateKind = "recon" | "recon_ingest" | "sweep" | "testing" | "auth" | "depth" | "scope" | "credentials" | "correlation";
 export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
@@ -260,6 +269,26 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         ` list), so each becomes tracked surface you can browse, cluster and test. Do not collapse hundreds of` +
         ` hosts into a handful of targets and discard the rest: a forgotten dev/staging host or a dangling CNAME` +
         ` is exactly where a subdomain finding hides.`,
+    };
+  }
+  // BREADTH SWEEP: recording a host is not exploring it. On a mass scope the agent enumerates
+  // thousands of names, finds hundreds of LIVE hosts, clusters them by tech into a handful of
+  // targets — then tests one host per cluster and asserts the rest, so of (say) 2,964 live hosts
+  // it actually touches ~80. Hold it to its own live count: it must have sent a real request to at
+  // least half the live hosts (operator_sweep touches a whole cluster in one call and attaches the
+  // live ones to their target), before the run may finish.
+  const liveClaimed = st.claimedLiveHosts ?? 0;
+  const touched = st.touchedHosts ?? 0;
+  if (liveClaimed >= SWEEP_MIN && touched < Math.floor(liveClaimed * SWEEP_FRACTION)) {
+    return {
+      phase, blocked: true, kind: "sweep",
+      message: `Recon found ${liveClaimed} live hosts but you have only sent a request to ${touched} of them —` +
+        ` you have explored the perimeter, not the applications. Breadth IS the work on a scope this size. Sweep` +
+        ` every live host with operator_sweep: it probes each host in a cluster in one call, records per-host` +
+        ` status/title/tech, attaches the live ones to their target, and flags the ones that match your check` +
+        ` (run it with check "probe" to triage, then "path"/"contains" for cluster-wide checks like` +
+        ` /server-status or the stack's known endpoints). Clustering is a lens for deciding WHAT to test, not a` +
+        ` reason to leave hosts unprobed. Then deep-dive the interesting hits.`,
     };
   }
   if (phase === "testing") {

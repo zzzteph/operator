@@ -178,6 +178,20 @@ ok("gate(recon_ingest): recording enough hosts clears it", coverageGate(stBase(6
 ok("gate(recon_ingest): small scope (few claimed) never fires", coverageGate(stBase(10, 0)).kind !== "recon_ingest");
 ok("gate(recon_ingest): fires before testing/scope/correlation", coverageGate({ ...stBase(500, 5), targets: [{ id: "t1", name: "p", covered: ["route_discovery"], pending: ["injection"] }] }).kind === "recon_ingest");
 
+// ---- breadth-sweep gate: claimed LIVE hosts must actually be touched, not clustered-and-asserted ----
+const stSweep = (claimedLiveHosts: number, touchedHosts: number): PlanState => ({
+  reconPending: [], scopeGap: [], credsGap: [], claimedHosts: 0, hostAssets: 0, claimedLiveHosts, touchedHosts,
+  targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }] }],
+});
+const gSweep = coverageGate(stSweep(2964, 80));
+ok("gate(sweep): many live hosts, few touched blocks with kind sweep", gSweep.blocked && gSweep.kind === "sweep");
+ok("gate(sweep): message names both numbers + operator_sweep", gSweep.message!.includes("2964") && gSweep.message!.includes("80") && gSweep.message!.includes("operator_sweep"));
+ok("gate(sweep): touching half the live hosts clears it", coverageGate(stSweep(2964, 1500)).kind !== "sweep");
+ok("gate(sweep): small live count never fires", coverageGate(stSweep(10, 0)).kind !== "sweep");
+ok("gate(sweep): no claimed-live count (0) stays quiet", coverageGate(stSweep(0, 0)).kind !== "sweep");
+ok("gate(sweep): fires even with pending test classes", coverageGate({ ...stSweep(500, 10), targets: [{ id: "t1", name: "p", covered: ["route_discovery"], pending: ["injection"], authState: "unauthenticated" }] }).kind === "sweep");
+ok("gate(sweep): recon_ingest takes precedence when both apply", coverageGate({ ...stSweep(400, 0), claimedHosts: 500, hostAssets: 5 }).kind === "recon_ingest");
+
 // ---- auth-posture gate: no target may finish with an undecided ("unknown") posture ----
 const gAuthUnknown = coverageGate({ reconPending: [], scopeGap: [], targets: [
   { id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unknown", mapped: true },
@@ -222,6 +236,33 @@ v = store.planView(sid);
 const wv = v.targets.find((t) => t.id === wid)!;
 ok("store: blocked cell still counts as covered (no trap)", wv.pending.length === 0 && wv.blocked.includes("access_control"));
 ok("store: planView surfaces the creds gap", v.credsGap.includes("partner API") && v.state.credsGap!.includes("partner API"));
+
+// store round-trip: host membership + the live/touched signals the breadth-sweep gate reads
+const cid = store.addTarget(sid, { name: "WordPress sites", kind: "cluster", hosts: ["one.example.com"] });
+ok("store: attach hosts extends membership, deduped + normalised", (() => {
+  const n = store.setTargetHosts(sid, cid, ["ONE.example.com", "https://two.example.com/x", "two.example.com", "three.example.com:443"], "add");
+  const hv = store.planView(sid).targets.find((t) => t.id === cid)!;
+  return n === 3 && hv.hosts.length === 3 && hv.hosts.includes("two.example.com") && hv.hosts.includes("three.example.com") && !hv.hosts.some((h: string) => h.includes("/") || h.includes(":"));
+})());
+ok("store: replace mode overwrites membership", store.setTargetHosts(sid, cid, ["only.example.com"], "replace") === 1 && store.planView(sid).targets.find((t) => t.id === cid)!.hosts.length === 1);
+ok("store: attach to unknown target returns -1", store.setTargetHosts(sid, "tgt_nope", ["x.example.com"]) === -1);
+
+ok("store: maxClaimedLiveHosts counts only 'live' numbers", store.maxClaimedLiveHosts([
+  { class: "subdomains", evidence: "subfinder: 20,150 unique subdomains" },
+  { class: "resolve_probe", evidence: "httpx: 2,964 live hosts across 281 domains" },
+  { class: "cluster", evidence: "258 live web hosts in the missed domains" },
+]) === 2964);
+ok("store: maxClaimedLiveHosts is 0 when no 'live' phrase", store.maxClaimedLiveHosts([{ class: "subdomains", evidence: "17,419 unique subdomains" }]) === 0);
+
+// touchedHosts grows with distinct exchanged hosts
+const ex = (u: string) => store.recordExchange({ sessionId: sid, method: "GET", url: u, status: 200, request: "GET / HTTP/1.1", response: "HTTP/1.1 200 OK\r\n\r\nok", bytes: 2, durationMs: 1, notes: [], reproduce: "curl" });
+const touchedBefore = store.touchedHosts(sid);
+ex("https://sweep-a.example.com/"); ex("https://sweep-b.example.com/"); ex("https://sweep-a.example.com/"); // dupe host
+ok("store: touchedHosts counts distinct hosts (dupe host once)", store.touchedHosts(sid) === touchedBefore + 2);
+ok("store: planView exposes claimedLiveHosts + touchedHosts in state", (() => {
+  const st = store.planView(sid).state as any;
+  return typeof st.claimedLiveHosts === "number" && typeof st.touchedHosts === "number" && st.touchedHosts >= 2;
+})());
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
