@@ -11,6 +11,7 @@ import { parseScopeEntry, ipInCidr, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
 import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, baseDomain, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
 import { deriveIntents, rank as rankIntents } from "./frontier.ts";
+import { hostChainHints as computeChainHints, type ChainCluster } from "./chain.ts";
 import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
 
 export type SessionStatus = "configuring" | "running" | "stopped" | "done" | "error" | "killed";
@@ -1084,6 +1085,37 @@ export function anomalyHosts(sessionId: string, targetId: string, limit = 50): {
   return open().query(
     `SELECT host, class, evidence FROM host_checks WHERE session_id=? AND target_id=? AND anomaly=1 ORDER BY host LIMIT ?`,
   ).all(sessionId, targetId, limit) as { host: string; class: string; evidence: string }[];
+}
+/** Per-host chain leads for the correlation nudge (see chain.ts). Assembles the per-host ledger —
+ *  which classes fired on which specific hosts, and which hosts answered differently — into
+ *  concrete, host-named chains: replay one bug across the cluster's affected hosts, pivot a leak on a
+ *  non-production host to its prod siblings, deep-dive the odd host out. Empty until a battery has run. */
+export function hostChainHints(sessionId: string): string[] {
+  const d = open();
+  const targets = listTargets(sessionId);
+  if (!targets.length) return [];
+  const foundRows = d.query(`SELECT target_id, host, class FROM host_checks WHERE session_id=? AND outcome='found'`)
+    .all(sessionId) as { target_id: string; host: string; class: string }[];
+  const anomRows = d.query(`SELECT DISTINCT target_id, host FROM host_checks WHERE session_id=? AND anomaly=1`)
+    .all(sessionId) as { target_id: string; host: string }[];
+  if (!foundRows.length && !anomRows.length) return [];
+  const foundByT = new Map<string, { host: string; cls: string }[]>();
+  for (const r of foundRows) { const a = foundByT.get(r.target_id) ?? []; a.push({ host: r.host, cls: r.class }); foundByT.set(r.target_id, a); }
+  const anomByT = new Map<string, string[]>();
+  for (const r of anomRows) { const a = anomByT.get(r.target_id) ?? []; a.push(r.host); anomByT.set(r.target_id, a); }
+  const clusters: ChainCluster[] = targets.map((t) => {
+    let hosts: string[] = [];
+    try { const v = JSON.parse(t.hosts_json || "[]"); if (Array.isArray(v)) hosts = v as string[]; } catch { /* keep [] */ }
+    return { name: t.name, tech: t.tech, hosts, found: foundByT.get(t.id) ?? [], anomalies: anomByT.get(t.id) ?? [] };
+  }).filter((c) => c.found.length || c.anomalies.length);
+  if (!clusters.length) return [];
+  let findingText = "";
+  try {
+    const rows = d.query(`SELECT COALESCE(detail,'')||' '||COALESCE(reproduce,'')||' '||COALESCE(impact,'') AS t FROM findings WHERE session_id=?`)
+      .all(sessionId) as { t: string }[];
+    findingText = rows.map((r) => r.t).join("\n");
+  } catch { /* evidence columns absent — skip the already-written-up filter */ }
+  return computeChainHints({ clusters, findingText });
 }
 
 /** Normalise a host for exact per-app matching: lowercase, no scheme/path/port, no leading "*.".

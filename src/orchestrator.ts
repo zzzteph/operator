@@ -251,7 +251,12 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     SSRF, business logic) you work on the representative and on the flagged hosts, and identical hosts inherit.`,
     `     Never test one host of a cluster and assert the other forty-five — that is the exact gap this closes.`,
     `  3. CORRELATION. Once every target is covered, look across them — shared stacks, one SSO/IdP, reused`,
-    `     credentials, dev↔prod pairs — and chain what combines into more impact with operator_chain_record.`,
+    `     credentials, dev↔prod pairs — and chain what combines into more impact with operator_chain_record. Use the`,
+    `     per-host ledger the battery built: a class that fired on several hosts of a cluster is ONE bug across them —`,
+    `     record a single finding naming every affected host, not one per host; a leak on a non-production host is`,
+    `     ammunition against its prod siblings (replay secrets, tokens, shared credentials); and the host that answered`,
+    `     differently from its cluster is itself a lead — its difference (a weaker build, debug left on, an extra app)`,
+    `     is often the pivot the identical hosts don't give you. operator surfaces these as named leads; chain them.`,
     `Registering a target is the START of work on it, not the finish. A big scope tempts you to register many apps,`,
     `poke each one's front door with a curl or two, and move on — that finds only the perimeter (version banners,`,
     `introspection, health pages), never the application bugs. operator holds you to a floor per app: you must decide`,
@@ -633,7 +638,13 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       let view: ReturnType<typeof store.planView> | undefined;
       try { view = store.planView(id); } catch {}
       if (view) {
-        const dec = plan.coverageGate(view.state, { correlationNudged, credsNudged, hints: plan.correlationHints(view.targets) });
+        const dec = plan.coverageGate(view.state, {
+          correlationNudged, credsNudged,
+          // Cluster-level links (shared stack/IdP/dev-prod) plus per-host chains read from the
+          // host_checks ledger (replay one bug across the hosts it fired on, pivot a dev leak to prod,
+          // chase the anomalous host). The per-host ones name specific hosts, so they go first.
+          hints: [...store.hostChainHints(id), ...plan.correlationHints(view.targets)].slice(0, 8),
+        });
         if (dec.blocked) {
           // Include the auth/depth dimensions so genuine progress (deciding a posture, actually
           // testing an app) changes the signature and resets the stall counter — otherwise the
