@@ -219,6 +219,12 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     and attaches the live ones. A cluster of 200 hosts is explored by touching the 200, not by testing one and`,
     `     asserting the rest: the run will not finish while you have sent a request to only a fraction of the live hosts`,
     `     recon found. Breadth across the live hosts IS the work on a scope this size; then every host is owed real depth (step 2).`,
+    `     Recon is complete only when it is DEMONSTRABLY complete, and operator checks that deterministically, not on your`,
+    `     word: every declared IP RANGE (CIDR) is finite, so it must actually be scanned — enumerate every IP (resolve +`,
+    `     port/liveness), record the live ones, and note the scan on "recon" citing the range and counts ("10.0.0.0/24:`,
+    `     256 scanned, 12 up"); and every LIVE host — one you proved reachable — must belong to some target, because a`,
+    `     reachable host in no application is one you found and will never test. The run will not finish while a declared`,
+    `     range is unscanned or a live host is unassigned.`,
     `  2. TESTING. Work the targets one at a time. FIRST open each web app in a real browser with operator_browser_map`,
     `     — ALWAYS for a single-page app: curl sees only the empty JS shell, while the browser renders it, runs its JS`,
     `     and hands back the API calls it actually fires, its forms, in-app routes and object ids, with a screenshot of`,
@@ -642,7 +648,8 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
           const hostDoneN = view.state.targets.reduce((n, t) => n + Object.values(t.hostClass ?? {}).reduce((a, b) => a + b, 0), 0);
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",") +
-            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}|${hostDoneN}`;
+            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}|${hostDoneN}` +
+            `|${view.state.unassignedLiveHosts ?? 0}|${(view.state.unscannedRanges ?? []).length}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;

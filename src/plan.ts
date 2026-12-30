@@ -127,6 +127,8 @@ export interface PlanState {
   hostAssets?: number;        // in-scope hosts actually recorded in the asset graph (operator_asset_record)
   claimedLiveHosts?: number;  // live (httpx-reachable) hosts the agent's recon evidence claims — the explorable surface
   touchedHosts?: number;      // distinct in-scope hosts operator actually sent an HTTP request to
+  unassignedLiveHosts?: number; // live host assets (recon proved reachable) that belong to no target — apps not identified
+  unscannedRanges?: string[];   // declared CIDR ranges with no recon landing — finite, so demonstrably not scanned
 }
 
 // Below this many claimed hosts the surfacing gate stays quiet — a small scope doesn't need the
@@ -141,6 +143,13 @@ export const RECON_INGEST_FRACTION = 0.5;
 // one host per cluster, and left the rest live-but-unprobed. Recording a host is not exploring it.
 export const SWEEP_MIN = 25;
 export const SWEEP_FRACTION = 0.5;
+
+// Deterministic recon-complete floor. Once the agent believes recon is done, operator checks it against
+// the ledger, not the agent's word. At least this many live hosts must be left unassigned to an
+// application before the gate pushes back — one stray asset mid-clustering shouldn't nag, but a batch of
+// reachable hosts that belong to no target is recon that stopped short. (Unscanned ranges always push,
+// floor or not: a declared finite range left unscanned is unambiguous.)
+export const RECON_COMPLETE_MIN = 1;
 
 // PER-HOST DEPTH. The host, not the cluster, is the unit of depth: a host discovered inside a range
 // is owed the same per-class examination as one submitted on its own — no testing a representative
@@ -268,7 +277,7 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export type GateKind = "recon" | "recon_ingest" | "sweep" | "testing" | "auth" | "depth" | "host_depth" | "scope" | "credentials" | "correlation";
+export type GateKind = "recon" | "recon_ingest" | "sweep" | "recon_complete" | "testing" | "auth" | "depth" | "host_depth" | "scope" | "credentials" | "correlation";
 export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
@@ -324,6 +333,27 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         ` (run it with check "probe" to triage, then "path"/"contains" for cluster-wide checks like` +
         ` /server-status or the stack's known endpoints). Clustering is a lens for deciding WHAT to test, not a` +
         ` reason to leave hosts unprobed. Then deep-dive the interesting hits.`,
+    };
+  }
+  // DETERMINISTIC RECON-COMPLETE: the agent believes recon is done (we are past the recon phase). Hold
+  // it to a checkable standard, not its word. Two claims operator CAN verify from the ledger:
+  //  (1) A declared IP RANGE is finite, so "I found the hosts" is checkable: a CIDR with no recon landing
+  //      in it (no in-range asset, no recon cell naming it) was never scanned. All IPs, deterministically.
+  //  (2) A LIVE host is one recon proved reachable; it must be identified as part of some application. A
+  //      live host that belongs to no target is a reachable box you found and will never test — all apps found.
+  const unscanned = st.unscannedRanges ?? [];
+  if (unscanned.length) {
+    const show = unscanned.slice(0, 6).join(", ") + (unscanned.length > 6 ? `, and ${unscanned.length - 6} more` : "");
+    return {
+      phase, blocked: true, kind: "recon_complete",
+      message: `Recon is not complete: ${unscanned.length} declared IP ${unscanned.length === 1 ? "range has" : "ranges have"} no recon landing — ${show}. A range is finite, so "all hosts found" is checkable, and these were not scanned. Enumerate every IP in each (resolve + a port/liveness scan), record the live hosts with operator_asset_record (kind "host"/"ip"), and note the scan on "${RECON_TARGET}" with operator_coverage_record (ports / resolve_probe) citing the range and counts, e.g. "10.0.0.0/24: 256 scanned, 12 up". Don't finish while a whole declared range is unscanned.`,
+    };
+  }
+  const unassigned = st.unassignedLiveHosts ?? 0;
+  if (unassigned >= RECON_COMPLETE_MIN) {
+    return {
+      phase, blocked: true, kind: "recon_complete",
+      message: `Recon is not complete: ${unassigned} live host(s) belong to no application. A host recon proved reachable but left in no target is one you found and will never test — exactly the forgotten dev/staging box or dangling service where a finding hides. Assign every live host to a target: operator_sweep attaches the live hosts it probes automatically, or use operator_target_add / operator_target_hosts to cluster them. If a reachable host genuinely has no app worth testing, still register a target for it and note why. Every reachable host must belong to an application before the run moves on.`,
     };
   }
   if (phase === "testing") {

@@ -6,8 +6,9 @@ import {
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
   isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, DEPTH_MIN_EXCHANGES,
-  hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, type PlanState, type TargetCoverage,
+  hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, RECON_COMPLETE_MIN, type PlanState, type TargetCoverage,
 } from "../src/plan";
+import { cidrSize, ipInCidr } from "../src/scope";
 import * as store from "../src/store";
 
 let pass = 0, fail = 0;
@@ -244,6 +245,28 @@ ok("hostDepthGaps: one gap per under-run battery class, none for deep classes", 
 })());
 ok("hostDepthGaps: a class executed on more hosts than live is capped, not negative", hostDepthGaps({ id: "c", name: "c", covered: [], pending: [], liveHosts: 5, hostClass: full(99) }).length === 0);
 
+// ---- deterministic recon-complete gate: declared ranges scanned + every live host assigned ----
+ok("cidrSize: /24 is 256, /32 is 1, /0 is 2^32", cidrSize("10.0.0.0/24") === 256 && cidrSize("1.2.3.4/32") === 1 && cidrSize("0.0.0.0/0") === 2 ** 32);
+ok("cidrSize: rejects bad prefix and non-CIDR", cidrSize("10.0.0.0/33") === 0 && cidrSize("10.0.0.0") === 0 && cidrSize("example.com/24") === 0 && cidrSize("") === 0);
+ok("ipInCidr: in-range vs out-of-range", ipInCidr("10.0.0.7", "10.0.0.0/24") && !ipInCidr("10.0.1.7", "10.0.0.0/24"));
+const stRC = (over: Partial<PlanState> = {}): PlanState => ({
+  reconPending: [], scopeGap: [], credsGap: [], claimedHosts: 0, hostAssets: 0, claimedLiveHosts: 0, touchedHosts: 0,
+  unassignedLiveHosts: 0, unscannedRanges: [],
+  targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }], liveHosts: 1, hostClass: {} }],
+  ...over,
+});
+const gUnscanned = coverageGate(stRC({ unscannedRanges: ["10.0.0.0/24", "192.168.1.0/28"] }));
+ok("gate(recon_complete): an unscanned declared range blocks", gUnscanned.blocked && gUnscanned.kind === "recon_complete");
+ok("gate(recon_complete): names the range and the scan", gUnscanned.message!.includes("10.0.0.0/24") && /scan/i.test(gUnscanned.message!) && gUnscanned.message!.includes("operator_coverage_record"));
+const gUnassigned = coverageGate(stRC({ unassignedLiveHosts: 5 }));
+ok("gate(recon_complete): live hosts in no application block", gUnassigned.blocked && gUnassigned.kind === "recon_complete");
+ok("gate(recon_complete): names the count and operator_sweep/target_add", /5 live host/.test(gUnassigned.message!) && /operator_sweep|operator_target/.test(gUnassigned.message!));
+ok("gate(recon_complete): clears when ranges scanned + every live host assigned", coverageGate(stRC()).kind !== "recon_complete");
+ok("gate(recon_complete): below RECON_COMPLETE_MIN unassigned never fires", RECON_COMPLETE_MIN === 1 && coverageGate(stRC({ unassignedLiveHosts: RECON_COMPLETE_MIN - 1 })).kind !== "recon_complete");
+ok("gate(recon_complete): unscanned range takes precedence over unassigned", coverageGate(stRC({ unscannedRanges: ["10.0.0.0/24"], unassignedLiveHosts: 9 })).message!.includes("10.0.0.0/24"));
+ok("gate(recon_complete): fires BEFORE testing (a pending target doesn't mask it)", coverageGate(stRC({ unassignedLiveHosts: 3, targets: [{ id: "t1", name: "p", covered: ["route_discovery"], pending: ["injection"], authState: "unauthenticated", mapped: true }] })).kind === "recon_complete");
+ok("gate(recon_complete): fires AFTER sweep (breadth touch comes first)", coverageGate(stRC({ claimedLiveHosts: 2964, touchedHosts: 80, unassignedLiveHosts: 9 })).kind === "sweep");
+
 // store round-trip for the application model
 const aid = store.addTarget(sid, { name: "billing app", kind: "app", hosts: ["billing.example.com"], tech: "Rails", authState: "unauthenticated" });
 ok("store: target records its auth state", store.planView(sid).targets.find((t) => t.id === aid)?.authState === "unauthenticated");
@@ -328,6 +351,25 @@ ok("store: recordHostChecks upserts (host,class) — no duplicate count", bv.hos
 store.recordHostChecks(sid, bid, [{ host: "d4.example.com", cls: "route_discovery", outcome: "clean" }]);
 bv = store.planView(sid).targets.find((t) => t.id === bid)! as any;
 ok("store: completing a class across all hosts closes its gap", bv.hostClass.route_discovery === 4 && !hostDepthGaps(bv).some((g: any) => g.cls === "route_discovery"));
+
+// store round-trip: the deterministic recon-complete ledger (unscanned ranges + unassigned live hosts)
+const rcSid = store.createSession({ title: "rc", goalText: "g", scopeJson: JSON.stringify([{ kind: "cidr", value: "10.0.0.0/24" }, { kind: "host", value: "app.example.com" }]), configJson: "{}" });
+ok("store/recon_complete: a declared CIDR with no recon reads as unscanned", ((store.planView(rcSid).state as any).unscannedRanges || []).includes("10.0.0.0/24"));
+store.recordAssets(rcSid, [{ kind: "host", value: "10.0.0.7", meta: { live: true, status: 200 } }]);
+let rv = store.planView(rcSid).state as any;
+ok("store/recon_complete: an in-range live asset marks the range scanned", !rv.unscannedRanges.includes("10.0.0.0/24"));
+ok("store/recon_complete: a live host in no target counts as unassigned", rv.unassignedLiveHosts === 1);
+const rtid = store.addTarget(rcSid, { name: "range host", kind: "app", hosts: ["10.0.0.7"] });
+rv = store.planView(rcSid).state as any;
+ok("store/recon_complete: assigning the live host to a target clears it", rv.unassignedLiveHosts === 0 && rtid.length > 0);
+// a recon cell naming the range also counts as scanned, even with no in-range asset
+const rcSid2 = store.createSession({ title: "rc2", goalText: "g", scopeJson: JSON.stringify([{ kind: "cidr", value: "172.16.5.0/28" }]), configJson: "{}" });
+store.recordCoverage(rcSid2, { targetId: RECON_TARGET, cls: "ports", outcome: "clean", evidence: "nmap 172.16.5.0/28: 16 scanned, 2 up" });
+ok("store/recon_complete: a recon cell naming the range marks it scanned", !((store.planView(rcSid2).state as any).unscannedRanges || []).includes("172.16.5.0/28"));
+// a host asset with no reachability verdict is NOT counted as a live unassigned host (only probed ones)
+const rcSid3 = store.createSession({ title: "rc3", goalText: "g", scopeJson: JSON.stringify([{ kind: "wildcard", value: "*.example.com" }]), configJson: "{}" });
+store.recordAssets(rcSid3, [{ kind: "host", value: "name-only.example.com", meta: { via: "subfinder" } }]);
+ok("store/recon_complete: a bare enumerated name (no live verdict) isn't an unassigned live host", (store.planView(rcSid3).state as any).unassignedLiveHosts === 0);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

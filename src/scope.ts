@@ -106,6 +106,16 @@ export function ipInCidr(ip: string, cidr: string): boolean {
   return ((a & mask) >>> 0) === ((b & mask) >>> 0);
 }
 
+/** Number of addresses a CIDR spans (2^(32-bits)); 0 if it isn't a valid CIDR. The deterministic
+ *  size of an enumerable range — the denominator for "did recon account for every IP in this range".
+ *  A declared range is finite, so unlike a wildcard domain its completeness is checkable. */
+export function cidrSize(cidr: string): number {
+  const [net, bitsRaw] = (cidr || "").split("/");
+  const bits = Number(bitsRaw);
+  if (!net || !IPV4_RE.test(net) || !Number.isInteger(bits) || bits < 0 || bits > 32) return 0;
+  return 2 ** (32 - bits);
+}
+
 /**
  * Is a target (URL or host) inside the declared scope? Strict: anything not
  * matched by an entry is out. A host/url entry matches that exact host, a

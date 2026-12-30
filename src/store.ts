@@ -7,7 +7,7 @@
 import { Database } from "bun:sqlite";
 import * as log from "./log.ts";
 import { join } from "node:path";
-import { parseScopeEntry, type ScopeEntry } from "./scope.ts";
+import { parseScopeEntry, ipInCidr, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
 import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, baseDomain, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
 import { deriveIntents, rank as rankIntents } from "./frontier.ts";
@@ -1101,6 +1101,28 @@ export function countHostAssets(sessionId: string): number {
   const row = open().query(`SELECT COUNT(DISTINCT value) AS n FROM assets WHERE session_id=? AND kind IN ('host','subdomain')`).get(sessionId) as { n: number } | null;
   return row?.n ?? 0;
 }
+/** The distinct host assets with a reachability VERDICT — a sweep/probe said live, or a status was
+ *  recorded. These are the hosts recon proved reachable; the recon-complete gate holds that every one
+ *  of them belongs to an application. (meta.live is JSON true→1; meta.status present means probed.) */
+export function liveHostAssetValues(sessionId: string): string[] {
+  const rows = open().query(
+    `SELECT DISTINCT value FROM assets WHERE session_id=? AND kind IN ('host','subdomain','ip')
+       AND (json_extract(meta_json,'$.live')=1 OR json_extract(meta_json,'$.status') IS NOT NULL)`,
+  ).all(sessionId) as { value: string }[];
+  return rows.map((r) => r.value);
+}
+/** Count distinct IP-valued host/ip assets that fall inside a CIDR — the deterministic evidence that
+ *  a declared range was actually scanned (recon landed in it), not skipped. Only called for CIDR
+ *  scope entries (rare), so loading the IP-shaped asset values is cheap. */
+export function assetsInCidr(sessionId: string, cidr: string): number {
+  const rows = open().query(
+    `SELECT DISTINCT value FROM assets WHERE session_id=? AND kind IN ('host','subdomain','ip')
+       AND value GLOB '[0-9]*.[0-9]*.[0-9]*.[0-9]*'`,
+  ).all(sessionId) as { value: string }[];
+  let n = 0;
+  for (const r of rows) if (ipInCidr(r.value, cidr)) n++;
+  return n;
+}
 /** The largest host count the agent's own recon evidence claims — parsed from the recon cells'
  *  text ("640 live hosts", "2,000 resolved", "180 subdomains"). Used only to compare against what
  *  it actually recorded; operator can't independently know the true count, so it holds the agent to
@@ -1214,6 +1236,18 @@ export function planView(sessionId: string) {
   const scopeDomains = scopeDomainsOf(scope);
   const scopeGap = scopeGapOf(scopeDomains, targets);
   const credsGap = credsGapOf(targets.map((t) => ({ name: t.name, authState: t.authState, cells: t.cells })));
+  // Deterministic recon-complete signals (plan.ts recon_complete gate). (1) Every live host — one recon
+  // proved reachable — must belong to some application: count the live host assets that are in no
+  // target's membership. (2) Every declared IP RANGE is finite, so it must be scanned: a CIDR with no
+  // recon landing (no in-range asset, no recon cell naming it) was skipped.
+  const membership = new Set<string>();
+  for (const t of targets) for (const h of t.hosts) membership.add(hostKey(h));
+  const liveVals = liveHostAssetValues(sessionId);
+  const unassignedLiveHosts = liveVals.length > 100_000 ? 0 : liveVals.filter((h) => !membership.has(hostKey(h))).length;
+  const reconText = reconCells.map((c) => `${c.evidence ?? ""} ${c.note ?? ""}`).join(" ");
+  const isCidr = (s: { kind?: string; value: string }) => s.kind === "cidr" || /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(s.value || "");
+  const unscannedRanges = scope.filter(isCidr).map((s) => s.value)
+    .filter((cidr) => !reconText.includes(cidr) && assetsInCidr(sessionId, cidr) === 0);
   const state: PlanState = {
     reconPending: pendingOf(RECON_KEYS, reconCovered),
     targets: targets.map((t) => ({
@@ -1227,6 +1261,7 @@ export function planView(sessionId: string) {
     hostAssets: countHostAssets(sessionId),
     claimedLiveHosts: maxClaimedLiveHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),
     touchedHosts: exByHost.size,
+    unassignedLiveHosts, unscannedRanges,
   };
   return {
     phase: derivePhase(state),
