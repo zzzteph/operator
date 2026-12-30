@@ -88,6 +88,12 @@ ok("scopeGapOf: domains with no target are the gap", JSON.stringify(scopeGapOf([
   { hosts: ["app.acme.test"] }, { hosts: ["x.epsilon.test", "y.epsilon.test"] },
 ]).sort()) === JSON.stringify(["delta.test"]));
 ok("scopeGapOf: all touched → empty", scopeGapOf(["acme.test"], [{ hosts: ["a.acme.test"] }]).length === 0);
+// CIDR scope entries: baseDomain can't round-trip a range, so cover them by range or in-range IP
+ok("scopeGapOf: a CIDR with no target is a gap", JSON.stringify(scopeGapOf(["10.10.50.0/28"], [{ hosts: ["wp.acme.test"] }])) === JSON.stringify(["10.10.50.0/28"]));
+ok("scopeGapOf: a target naming the literal CIDR covers it", scopeGapOf(["10.10.50.0/28"], [{ hosts: ["10.10.50.0/28"] }]).length === 0);
+ok("scopeGapOf: a target with an IP inside the range covers it", scopeGapOf(["10.10.50.0/28"], [{ hosts: ["10.10.50.5"] }]).length === 0);
+ok("scopeGapOf: an IP outside the range does NOT cover it", JSON.stringify(scopeGapOf(["10.10.50.0/28"], [{ hosts: ["10.20.0.9"] }])) === JSON.stringify(["10.10.50.0/28"]));
+ok("scopeGapOf: domains and CIDRs judged independently", JSON.stringify(scopeGapOf(["acme.test", "10.10.50.0/28"], [{ hosts: ["a.acme.test"] }])) === JSON.stringify(["10.10.50.0/28"]));
 // gate: all registered targets covered, but a scope domain is untouched → scope veto (not correlation)
 const gGap = coverageGate({ reconPending: [], scopeGap: ["delta.test", "epsilon.test"],
   targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] });

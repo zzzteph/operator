@@ -13,6 +13,7 @@
  * done and apps are registered as targets, then testing until every target is covered,
  * then correlation. Pure and unit-tested; no I/O here.
  */
+import { ipInCidr } from "./scope.ts";
 export type Phase = "recon" | "testing" | "correlation";
 // A recorded cell; absence of a cell = pending. "blocked" = the class was reached but sits behind an
 // authentication wall we have no credentials for — so it is NOT tested (not "clean") and NOT a finding;
@@ -216,11 +217,20 @@ export function scopeDomainsOf(scope: { kind?: string; value: string }[]): strin
   }
   return [...out];
 }
-/** In-scope domains with no registered target touching them — the breadth blind spots. */
+/** In-scope domains with no registered target touching them — the breadth blind spots.
+ *  A CIDR scope entry is special: baseDomain() can't round-trip it (10.10.50.0/28 → 10.10.50.0),
+ *  so a range is "touched" when a target names the range itself or lists any IP inside it — never by
+ *  the plain-domain string match, which no target could satisfy. */
 export function scopeGapOf(scopeDomains: string[], targets: { hosts?: string[] }[]): string[] {
   const touched = new Set<string>();
-  for (const t of targets || []) for (const h of t.hosts || []) touched.add(baseDomain(h));
-  return scopeDomains.filter((d) => !touched.has(d));
+  const hosts: string[] = [];
+  for (const t of targets || []) for (const h of t.hosts || []) { touched.add(baseDomain(h)); hosts.push(h); }
+  const isCidr = (d: string) => /\/\d+$/.test(d);
+  return scopeDomains.filter((d) => {
+    if (touched.has(d)) return false;
+    if (isCidr(d)) return !hosts.some((h) => h === d || ipInCidr(h, d) || ipInCidr(baseDomain(h), d));
+    return true;
+  });
 }
 
 // ---- discovery-artifact rule (simplified) ----
