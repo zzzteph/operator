@@ -80,6 +80,29 @@ export interface TargetCoverage {
   exchanges?: number; // real HTTP requests actually sent at this target's hosts
   mapped?: boolean;   // app_map / browser_map characterised it (features recorded)
   cells?: { class: string; outcome: string }[]; // recorded outcomes, for credible-coverage checks
+  liveHosts?: number; // in-scope live hosts attached to this cluster (hosts_json membership)
+  hostClass?: Record<string, number>; // per risk class, distinct hosts the class was executed against
+  anomalies?: number; // hosts that answered differently from the cluster and still need a look
+}
+
+// A battery class still un-executed against some of a cluster's live hosts. The host_depth gate
+// turns these into the one concrete next step: run operator_battery for `cls` across the remaining.
+export interface HostDepthGap { id: string; name: string; cls: string; done: number; total: number; remaining: number; }
+/** The battery classes still owed on a cluster: for each mechanical class not N/A cluster-wide,
+ *  whether every live host has had it executed. Empty when the cluster is small (< HOST_DEPTH_MIN)
+ *  or every host is covered. Pure — reads only the per-host counts planView attached. */
+export function hostDepthGaps(t: TargetCoverage): HostDepthGap[] {
+  const live = t.liveHosts ?? 0;
+  if (live < HOST_DEPTH_MIN) return [];
+  const na = new Set((t.cells ?? []).filter((c) => c.outcome === "na").map((c) => c.class));
+  const hc = t.hostClass ?? {};
+  const out: HostDepthGap[] = [];
+  for (const k of BATTERY_CLASSES) {
+    if (na.has(k)) continue;
+    const done = Math.min(hc[k] ?? 0, live);
+    if (done < live) out.push({ id: t.id, name: t.name, cls: k, done, total: live, remaining: live - done });
+  }
+  return out;
 }
 
 // A target clears the depth floor by either being mapped in a browser (which itself drives real
@@ -118,6 +141,18 @@ export const RECON_INGEST_FRACTION = 0.5;
 // one host per cluster, and left the rest live-but-unprobed. Recording a host is not exploring it.
 export const SWEEP_MIN = 25;
 export const SWEEP_FRACTION = 0.5;
+
+// PER-HOST DEPTH. The host, not the cluster, is the unit of depth: a host discovered inside a range
+// is owed the same per-class examination as one submitted on its own — no testing a representative
+// and asserting its neighbours. The mechanical classes below are where a different host hides a
+// different bug (an unpatched version, a dev host with debug on, one extra exposed file), so they
+// are EXECUTED against every host in the cluster via operator_battery. The deep classes are the same
+// across identical deployments, so they are worked on a representative and on any host the battery
+// flags anomalous; identical hosts inherit that result. A cluster with at least HOST_DEPTH_MIN live
+// hosts owes this; below it the normal per-target checklist already reaches each host.
+export const BATTERY_CLASSES = ["route_discovery", "injection", "misconfig", "known_cve"];
+export const DEEP_CLASSES = ["authn_authz", "access_control", "ssrf", "business_logic"];
+export const HOST_DEPTH_MIN = 3;
 
 // An application needs credentials when its core is behind a login it couldn't get past: it was flagged
 // auth_wall, or an auth-sensitive class on it is blocked. These apps were tested only at the pre-auth
@@ -233,7 +268,7 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export type GateKind = "recon" | "recon_ingest" | "sweep" | "testing" | "auth" | "depth" | "scope" | "credentials" | "correlation";
+export type GateKind = "recon" | "recon_ingest" | "sweep" | "testing" | "auth" | "depth" | "host_depth" | "scope" | "credentials" | "correlation";
 export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
@@ -331,6 +366,32 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         ` the finish. For each: open it with operator_browser_map, map its real functionality and objects with` +
         ` operator_app_map, and exercise its actual features with real inputs and real identities. A checklist filled` +
         ` from the front door with a couple of curls is not coverage — that is how a scan finds only the perimeter.`,
+    };
+  }
+  // PER-HOST DEPTH: the representative is mapped and the cluster checklist is filled, but a cluster
+  // is many hosts and depth so far reached one of them. The host is the unit: for every cluster with
+  // >= HOST_DEPTH_MIN live hosts, each host must have the mechanical battery classes executed against
+  // it — not inherited from a neighbour. This is where the "tested one WordPress of 46, asserted the
+  // rest" failure is caught: the unpatched one, the dev host with debug on, the one extra exposed
+  // file hide on a host that was only swept, never battered. operator_battery runs one class across a
+  // whole cluster in one call; a class genuinely N/A cluster-wide closes with an na cell.
+  const hostGaps = st.targets.flatMap((t) => hostDepthGaps(t));
+  if (hostGaps.length) {
+    const g = hostGaps[0]!;
+    const show = hostGaps.slice(0, 6).map((x) => `${x.name} — ${x.cls}: ${x.done}/${x.total} hosts`).join("; ")
+      + (hostGaps.length > 6 ? `; and ${hostGaps.length - 6} more` : "");
+    const anom = st.targets.reduce((n, t) => n + (t.anomalies ?? 0), 0);
+    return {
+      phase, blocked: true, kind: "host_depth", focus: g.id,
+      message: `Depth is still per-cluster, not per-host. Every live host owes the mechanical checklist, and ` +
+        `${hostGaps.length} class(es) are still un-run on some of a cluster's hosts: ${show}. Run operator_battery ` +
+        `to execute the derived check for that class across the remaining hosts — it hits a whole cluster in one ` +
+        `call, records per-host status/title/tech and outcome, and flags any host that answers differently. ` +
+        `Testing one host and asserting its neighbours is the exact gap: the unpatched version, the forgotten dev ` +
+        `host, the one extra exposed file live on the host you skipped. Deep classes (auth, access control, SSRF, ` +
+        `business logic) you work on a representative and on any flagged host` +
+        (anom ? ` — ${anom} host(s) already flagged anomalous; deep-dive those individually` : "") +
+        `. A class truly N/A across the cluster: close it with an na cell and a reason.`,
     };
   }
   // scope breadth: registered targets are all covered, but whole in-scope domains have no target.

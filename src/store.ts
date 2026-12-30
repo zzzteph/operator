@@ -144,6 +144,20 @@ function migrate(d: Database) {
     PRIMARY KEY (session_id, target_id, class)
   );
   CREATE INDEX IF NOT EXISTS idx_target_session ON targets(session_id, created_at);
+  -- Per-host coverage: the HOST is the unit of depth, not the cluster. One row per
+  -- (session, host, class) records that the cluster's check for that risk class was actually
+  -- EXECUTED against that specific host (operator_battery across the cluster, or an individual
+  -- deep-dive) — so a host discovered inside a range is held to the same per-class coverage as one
+  -- submitted on its own: no testing one host and asserting its neighbours. anomaly=1 marks a host
+  -- that answered differently from its cluster and needs individual attention.
+  CREATE TABLE IF NOT EXISTS host_checks (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL, host TEXT NOT NULL, class TEXT NOT NULL,
+    outcome TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', anomaly INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, host, class)
+  );
+  CREATE INDEX IF NOT EXISTS idx_hostcheck_session ON host_checks(session_id, target_id);
   -- Intent frontier: the exploration graph (a planner/worker loop, adapted for the one
   -- agent). Each intent is a concrete uncovered direction to test — "IDOR on orders#1001", "SSRF
   -- in the webhook feature" — derived from the asset/app map (source 'planner') or discovered by
@@ -1016,6 +1030,62 @@ export function coverageCells(sessionId: string): CoverageRow[] {
   return open().query(`SELECT * FROM coverage WHERE session_id=? ORDER BY target_id, class`).all(sessionId) as CoverageRow[];
 }
 
+/** Record per-host execution: the cluster's check for one risk class was actually run against one
+ *  specific host. Bulk upsert on (session, host, class) — hosts are hostKey-normalised to match
+ *  hosts_json membership, so re-running a battery updates a host's cell in place. This is the
+ *  ledger the host_depth gate reads to refuse "tested one host, asserted the other 45". */
+export function recordHostChecks(
+  sessionId: string,
+  targetId: string,
+  items: { host: string; cls: string; outcome: string; evidence?: string; anomaly?: boolean }[],
+): number {
+  const d = open();
+  const stmt = d.query(`INSERT INTO host_checks (session_id,target_id,host,class,outcome,evidence,anomaly,created_at)
+                        VALUES (?,?,?,?,?,?,?,?)
+                        ON CONFLICT(session_id,host,class) DO UPDATE SET
+                          target_id=excluded.target_id, outcome=excluded.outcome,
+                          evidence=excluded.evidence, anomaly=excluded.anomaly`);
+  let n = 0;
+  const ts = now();
+  const tx = d.transaction((rows: typeof items) => {
+    for (const r of rows) {
+      const host = hostKey(r.host);
+      if (!host || !r.cls) continue;
+      stmt.run(sessionId, targetId, host, r.cls, r.outcome || "clean", r.evidence ?? "", r.anomaly ? 1 : 0, ts);
+      n++;
+    }
+  });
+  tx(items);
+  return n;
+}
+/** Per-target, per-class count of DISTINCT hosts the class was executed against. Aggregated in
+ *  SQL (≤ targets×classes rows) so planView stays cheap even when a cluster carries 1,500 hosts. */
+export function hostCheckCounts(sessionId: string): Map<string, Map<string, number>> {
+  const rows = open().query(
+    `SELECT target_id, class, COUNT(DISTINCT host) AS n FROM host_checks WHERE session_id=? GROUP BY target_id, class`,
+  ).all(sessionId) as { target_id: string; class: string; n: number }[];
+  const out = new Map<string, Map<string, number>>();
+  for (const r of rows) {
+    let m = out.get(r.target_id);
+    if (!m) { m = new Map(); out.set(r.target_id, m); }
+    m.set(r.class, r.n);
+  }
+  return out;
+}
+/** Per-target count of distinct hosts flagged anomalous (answered differently from the cluster). */
+export function hostAnomalyCounts(sessionId: string): Map<string, number> {
+  const rows = open().query(
+    `SELECT target_id, COUNT(DISTINCT host) AS n FROM host_checks WHERE session_id=? AND anomaly=1 GROUP BY target_id`,
+  ).all(sessionId) as { target_id: string; n: number }[];
+  return new Map(rows.map((r) => [r.target_id, r.n]));
+}
+/** The anomalous hosts themselves (for operator_plan / surfacing), capped. */
+export function anomalyHosts(sessionId: string, targetId: string, limit = 50): { host: string; class: string; evidence: string }[] {
+  return open().query(
+    `SELECT host, class, evidence FROM host_checks WHERE session_id=? AND target_id=? AND anomaly=1 ORDER BY host LIMIT ?`,
+  ).all(sessionId, targetId, limit) as { host: string; class: string; evidence: string }[];
+}
+
 /** Normalise a host for exact per-app matching: lowercase, no scheme/path/port, no leading "*.".
  *  Unlike baseDomain this does NOT collapse to eTLD+1 — api.x.com and shop.x.com are different
  *  apps, and crediting one app's requests to a sibling subdomain is exactly how a per-app depth
@@ -1113,12 +1183,17 @@ export function planView(sessionId: string) {
   // the depth signal the coverage gate uses: a filled checklist with near-zero exchanges and no map
   // is a claim, not a tested app. Counts distinct method+path so re-hitting one URL isn't "depth".
   const exByHost = exchangeHostHits(sessionId);
+  const hcc = hostCheckCounts(sessionId);        // per-target per-class distinct hosts executed
+  const anomByTarget = hostAnomalyCounts(sessionId);
   const targets = listTargets(sessionId).map((t) => {
     const tc = byTarget.get(t.id) ?? [];
     const covered = tc.map((c) => c.class);
     const hosts = parseArr(t.hosts_json) as string[];
     const features = parseArr(t.features_json) as AppFeature[];
     const exchanges = hosts.reduce((n, h) => n + (exByHost.get(hostKey(h)) ?? 0), 0);
+    const hostClass: Record<string, number> = {};
+    const perClass = hcc.get(t.id);
+    if (perClass) for (const [cls, n] of perClass) hostClass[cls] = n;
     return {
       id: t.id, name: t.name, kind: t.kind, tech: t.tech, note: t.note,
       hosts,
@@ -1131,6 +1206,7 @@ export function planView(sessionId: string) {
       skills: matchedSkills(`${t.tech ?? ""} ${t.note ?? ""}`).map((s) => s.id),
       covered, pending: pendingOf(APP_KEYS, covered),
       exchanges, mapped: features.length > 0,
+      liveHosts: hosts.length, hostClass, anomalies: anomByTarget.get(t.id) ?? 0,
     };
   });
   let scope: { kind?: string; value: string }[] = [];
@@ -1144,6 +1220,7 @@ export function planView(sessionId: string) {
       id: t.id, name: t.name, covered: t.covered, pending: t.pending,
       authState: t.authState, exchanges: t.exchanges, mapped: t.mapped,
       cells: t.cells.map((c) => ({ class: c.class, outcome: c.outcome })),
+      liveHosts: t.liveHosts, hostClass: t.hostClass, anomalies: t.anomalies,
     })),
     scopeGap, credsGap,
     claimedHosts: maxClaimedHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),

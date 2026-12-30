@@ -153,6 +153,14 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `    of live hosts cheaply instead of testing one and asserting the rest — run check "probe" to triage a cluster, then`,
     `    "path"/"contains" for the stack's known endpoints; then deep-dive the interesting hits. The run will not finish`,
     `    while you have touched only a fraction of the live hosts recon found.`,
+    `  • operator_battery to give every host the SAME DEPTH as a solo target. Sweep proves you reached the hosts; battery`,
+    `    proves you actually RAN the cluster's checklist against each one. Map/confirm a check on a representative, then`,
+    `    battery it across the whole cluster tagged with its class — route_discovery, injection (payload + the marker that`,
+    `    proves it fired), misconfig (an exposed file/debug path), known_cve (a version/CVE tell). It records a per-host`,
+    `    (host,class) coverage cell and flags any host that answers differently. The run will not finish while a cluster's`,
+    `    mechanical classes are un-run on some of its hosts: the unpatched version, the dev host with debug on, the one`,
+    `    extra exposed file hide on the host you skipped. Deep classes (auth, access control, SSRF, business logic) stay on`,
+    `    a representative plus any flagged host — identical hosts inherit.`,
     `  • operator_target_hosts to attach a cluster's known hosts to its target when you didn't pass them at creation —`,
     `    the membership the plan, the report and the breadth/depth gates measure (operator_sweep attaches live hosts for you).`,
     `  • operator_finding_record for anything you confirm, linked to its hypothesis, citing those exchange ids, with`,
@@ -210,7 +218,7 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     Then SWEEP every cluster with operator_sweep — one call probes all its hosts, records each host's status/title/tech`,
     `     and attaches the live ones. A cluster of 200 hosts is explored by touching the 200, not by testing one and`,
     `     asserting the rest: the run will not finish while you have sent a request to only a fraction of the live hosts`,
-    `     recon found. Breadth across the live hosts IS the work on a scope this size; depth on the interesting ones comes next.`,
+    `     recon found. Breadth across the live hosts IS the work on a scope this size; then every host is owed real depth (step 2).`,
     `  2. TESTING. Work the targets one at a time. FIRST open each web app in a real browser with operator_browser_map`,
     `     — ALWAYS for a single-page app: curl sees only the empty JS shell, while the browser renders it, runs its JS`,
     `     and hands back the API calls it actually fires, its forms, in-app routes and object ids, with a screenshot of`,
@@ -227,6 +235,15 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     untested), or na (does not apply — say why). A bare 401/403 on access control, auth or business logic is`,
     `     'blocked', never 'clean'. Recording a class is how operator knows it was examined; a class left blank`,
     `     counts as untested and the run will send you back to it.`,
+    `     PER-HOST DEPTH — the rule that makes a thousand-host range as real as one box: a host discovered in a range`,
+    `     is owed the SAME examination as one you'd submit on its own. Clustering decides WHAT to check, never WHICH`,
+    `     hosts to check — there is no such thing as a host you mapped but didn't test. Once you have confirmed a`,
+    `     cluster's checks on a representative, run them across EVERY member host with operator_battery — route_discovery,`,
+    `     injection, misconfig, known_cve — one call per class hits the whole cluster, records a per-host (host,class)`,
+    `     cell and flags any host that answers differently. The run will not finish while a cluster's mechanical classes`,
+    `     are un-run on some of its hosts. Deep-dive each flagged host on its own; the deep classes (auth, access control,`,
+    `     SSRF, business logic) you work on the representative and on the flagged hosts, and identical hosts inherit.`,
+    `     Never test one host of a cluster and assert the other forty-five — that is the exact gap this closes.`,
     `  3. CORRELATION. Once every target is covered, look across them — shared stacks, one SSO/IdP, reused`,
     `     credentials, dev↔prod pairs — and chain what combines into more impact with operator_chain_record.`,
     `Registering a target is the START of work on it, not the finish. A big scope tempts you to register many apps,`,
@@ -620,9 +637,12 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
           const thinN = view.state.targets.filter((t) =>
             (t.cells ?? []).some((c) => c.outcome === "clean" || c.outcome === "found") &&
             !(t.mapped || (t.exchanges ?? 0) >= plan.DEPTH_MIN_EXCHANGES)).length;
+          // Per-host battery progress (sum of executed host×class cells): grows as operator_battery runs,
+          // so the host_depth gate doesn't read as "stalled" while the agent is batteries-deep in a cluster.
+          const hostDoneN = view.state.targets.reduce((n, t) => n + Object.values(t.hostClass ?? {}).reduce((a, b) => a + b, 0), 0);
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",") +
-            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}`;
+            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}|${hostDoneN}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;

@@ -408,6 +408,100 @@ server.registerTool("sweep", {
     `Each match is a lead — confirm the impact on a few, then operator_finding_record (cite the host). A bug that replays across the cluster is one finding noting all affected hosts.`);
 });
 
+server.registerTool("battery", {
+  title: "Run one risk-class check across every host in a cluster",
+  description: "Per-host DEPTH — the step that makes a range-host as deeply tested as a solo one. Take a check you " +
+    "derived on a representative (a known-CVE path, an exposed file, a content-discovery route, an injection payload " +
+    "and the tell that proves it fired) and EXECUTE it against EVERY host in the cluster, tagged with its risk class. " +
+    "The host is the unit of depth: a cluster of 46 WordPress sites is not covered by deep-testing one and asserting " +
+    "the rest — the unpatched version, the dev host with debug on, the one extra exposed file live on the host you " +
+    "skipped. operator_battery records a per-host coverage cell for (host, class) so the host_depth gate can see each " +
+    "host was actually checked, flags any host that answers structurally differently (deep-dive those individually), " +
+    "and reports the hits as leads. Run the mechanical classes across the whole cluster this way: route_discovery, " +
+    "injection, misconfig, known_cve. Keep the deep classes (authn_authz, access_control, ssrf, business_logic) on a " +
+    "representative plus any flagged host — identical hosts inherit. Map/confirm a representative first, so the check " +
+    "you spray is a real one. A bug that replays across the cluster is ONE finding that names all affected hosts.",
+  inputSchema: {
+    target: z.string().describe("Target id (operator_target_add) the hosts belong to — live ones are attached to it"),
+    class: z.string().describe(`Risk class this check covers. Mechanical (run cluster-wide): route_discovery | injection | misconfig | known_cve. Any app class is accepted: ${APP_KEYS.join(" | ")}`),
+    hosts: z.array(z.string()).min(1).max(400).describe("The cluster's hosts to execute the check against"),
+    check: z.enum(["path", "contains", "inject"]).describe("path: GET `path`, hit = 2xx/401/403. contains: GET `path`, hit = `marker` in body. inject: GET `path` with `param`=`payload`, hit = `marker` in body."),
+    path: z.string().describe("Root-relative path, e.g. /wp-content/debug.log, /CHANGELOG.txt, or /search"),
+    marker: z.string().optional().describe("For contains/inject: substring that proves the check matched — a CVE banner, a SQL error string, a reflected canary, an SSTI result like 49"),
+    param: z.string().optional().describe("For inject: the query parameter that carries the payload, e.g. q"),
+    payload: z.string().optional().describe("For inject: the payload value, e.g. ' OR '1'='1  or a {{7*7}} canary"),
+    scheme: z.enum(["https", "http", "both"]).optional().describe("Default https; both tries https then http."),
+  },
+}, async ({ target, class: cls, hosts, check, path, marker, param, payload, scheme }) => {
+  const t = store.getTarget(SESSION!, target);
+  if (!t) return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  if (!APP_KEYS.includes(cls)) return refuse(`"${cls}" is not an app class. Use one of: ${APP_KEYS.join(", ")}.`);
+  if ((check === "contains" || check === "inject") && !marker) return refuse(`check "${check}" needs a marker (the substring that proves the check fired).`);
+  if (check === "inject" && (!param || !payload)) return refuse(`check "inject" needs a param and a payload (the value to put in it).`);
+  const rel = path.startsWith("/") ? path : "/" + path;
+  const schemes = scheme === "http" ? ["http"] : scheme === "both" ? ["https", "http"] : ["https"];
+  const live: string[] = [];
+  const hits: { host: string; status: number; title: string }[] = [];
+  const results: { host: string; status: number; hit: boolean; live: boolean }[] = [];
+  let checked = 0, liveN = 0, oos = 0;
+  const seen = new Set<string>();
+  for (const raw of hosts) {
+    const hk = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").replace(/:\d+$/, "").trim().toLowerCase();
+    if (!hk || seen.has(hk)) continue;
+    seen.add(hk);
+    let got: Awaited<ReturnType<typeof sendHttp>> | null = null;
+    let anyInScope = false;
+    for (const s of schemes) {
+      const base = `${s}://${hk}`;
+      let url = `${base}${rel}`;
+      if (check === "inject") { const sep = rel.includes("?") ? "&" : "?"; url = `${base}${rel}${sep}${encodeURIComponent(param!)}=${encodeURIComponent(payload!)}`; }
+      if (!inScope(url, scopeNow())) continue;
+      anyInScope = true;
+      try { got = await sendHttp({ url, method: "GET", timeoutMs: 8000 }); break; } catch { /* try next scheme */ }
+    }
+    if (!anyInScope) { oos++; continue; }
+    checked++;
+    if (got && got.status) {
+      liveN++; live.push(hk);
+      const title = extractTitle(got.response);
+      const tech = fingerprintTech(got.response);
+      const hit = check === "path" ? sweepHit("path", got.status, got.response, undefined) : (got.response || "").includes(marker!);
+      store.recordExchange({ sessionId: SESSION!, ...got, response: got.response.slice(0, 4000) });
+      store.recordAssetsMerge(SESSION!, [{ kind: "host", value: hk, meta: { via: "battery", class: cls, live: true, status: got.status, title, tech, hit } }]);
+      results.push({ host: hk, status: got.status, hit, live: true });
+      if (hit) hits.push({ host: hk, status: got.status, title });
+    } else {
+      store.recordAssetsMerge(SESSION!, [{ kind: "host", value: hk, meta: { via: "battery", class: cls, live: false } }]);
+      results.push({ host: hk, status: 0, hit: false, live: false });
+    }
+  }
+  // Anomaly = a live host whose status class deviates from the cluster's mode (one 500 among 200s, one
+  // open 200 among 403s). That is the host that is NOT identical to its neighbours and earns a look.
+  const liveResults = results.filter((r) => r.live);
+  const bucket = (s: number) => Math.floor(s / 100);
+  let modeBucket = -1;
+  { const m = new Map<number, number>(); for (const r of liveResults) m.set(bucket(r.status), (m.get(bucket(r.status)) ?? 0) + 1); let bn = -1; for (const [k, v] of m) if (v > bn) { bn = v; modeBucket = k; } }
+  let anomN = 0;
+  const rows = results.map((r) => {
+    const anomaly = r.live && liveResults.length >= 3 && bucket(r.status) !== modeBucket;
+    if (anomaly) anomN++;
+    const outcome = r.live && r.hit ? "found" : "clean";
+    const ev = (!r.live ? "no response" : `${r.status}${r.hit ? ` hit:${(marker ?? "2xx/401/403").slice(0, 32)}` : ""}${anomaly ? " (anomalous status)" : ""}`).slice(0, 200);
+    return { host: r.host, cls, outcome, evidence: ev, anomaly };
+  });
+  const recorded = store.recordHostChecks(SESSION!, target, rows);
+  if (live.length) store.setTargetHosts(SESSION!, target, live, "add");
+  store.logEvent(SESSION!, "recon.battery", { target, class: cls, checked, live: liveN, hits: hits.length, anomalies: anomN, check, path: rel }, "battery");
+  const oosNote = oos ? ` (${oos} out of scope, skipped)` : "";
+  const anomNote = anomN ? ` ${anomN} answered differently — deep-dive those individually.` : "";
+  if (!hits.length)
+    return ok(`battery [${cls}] executed on ${recorded} host(s)${oosNote} (${liveN} live) at ${rel}: 0 matched.${anomNote} ` +
+      `Every host now has ${cls} recorded as checked. Run the other mechanical classes the same way; the host_depth gate clears once each is executed across the cluster.`);
+  const lines = hits.slice(0, 40).map((h) => `  ${String(h.status).padStart(3)}  ${h.host}${h.title ? `  — ${h.title}` : ""}`).join("\n");
+  return ok(`battery [${cls}] executed on ${recorded} host(s)${oosNote} (${liveN} live) at ${rel}: ${hits.length} matched:\n${lines}${hits.length > 40 ? `\n  … +${hits.length - 40} more` : ""}${anomNote}\n\n` +
+    `Each match is a lead — confirm impact on a few and operator_finding_record (cite the hosts). A bug that replays across the cluster is ONE finding naming all affected hosts.`);
+});
+
 server.registerTool("target_hosts", {
   title: "Attach hosts to a target",
   description: "Add hosts to a target's structured membership — the host set the plan board and the report show, and " +

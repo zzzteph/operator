@@ -1518,6 +1518,7 @@ function describe(e) {
   if (t === "probe.paths") return ["tool", `Probed <b>${num(p.sent || 0)}</b> known paths on <span class="mono">${esc(short(p.base || "", 120))}</span> · <b>${num(p.hits || 0)}</b> exist`];
   if (t === "recon.takeover") return [p.hits ? "finding" : "tool", `Takeover check · <b>${num(p.checked || 0)}</b> host(s)${p.hits ? ` · <b>${num(p.hits)}</b> likely takeover${p.services && p.services.length ? ` <span class="muted">(${esc(p.services.filter(Boolean).join(", "))})</span>` : ""}` : " · none"}`];
   if (t === "recon.sweep") return [p.hits ? "finding" : "tool", `Swept <b>${num(p.checked || 0)}</b> host(s) · <b>${num(p.live || 0)}</b> live${p.path ? ` · <span class="mono">${esc(short(p.path, 60))}</span>` : ""}${p.hits ? ` · <b>${num(p.hits)}</b> matched` : ""}`];
+  if (t === "recon.battery") return [p.hits ? "finding" : "tool", `Battery <b>${esc(p.class || "")}</b> across <b>${num(p.checked || 0)}</b> host(s) · <b>${num(p.live || 0)}</b> live${p.hits ? ` · <b>${num(p.hits)}</b> matched` : ""}${p.anomalies ? ` · <b>${num(p.anomalies)}</b> differ` : ""}`];
   if (t === "target.hosts") return ["tool", `Attached <b>${num(p.added || 0)}</b> host(s) to a target · <b>${num(p.total || 0)}</b> total`];
   if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
@@ -1547,6 +1548,7 @@ function describe(e) {
   if (t === "guard.coverage" && p.kind === "depth") return ["warn", `<b>Said DONE with apps marked covered but barely tested</b> — sent it back to open each in a browser and exercise its real features, not just the front door`];
   if (t === "guard.coverage" && p.kind === "recon_ingest") return ["warn", `<b>Recon found far more hosts than it recorded</b> — sent it back to put every live/resolved host into the asset graph before moving on`];
   if (t === "guard.coverage" && p.kind === "sweep") return ["warn", `<b>Said DONE having touched only a fraction of the live hosts</b> — sent it back to sweep every live host in each cluster, not test one and assert the rest`];
+  if (t === "guard.coverage" && p.kind === "host_depth") return ["warn", `<b>Said DONE with a cluster tested per-cluster, not per-host</b> — sent it back to battery every mechanical class across every host, so a range-host gets the same depth as a solo one`];
   if (t === "guard.coverage") return ["warn", `<b>Said DONE with the ${esc(p.phase || "")} checklist not covered</b> — pointed it at the next ${p.kind === "correlation" ? "correlation pass" : "target"}${p.targets ? ` <span class="muted">· ${num(p.targets)} ${p.targets === 1 ? "target" : "targets"}</span>` : ""}`];
   if (t === "guard.verify") return ["warn", `<b>Said DONE with ${num(p.unverified || 0)} finding(s) unverified</b> — sent it back to verify each against the oracle`];
   if (t === "guard.coverage.stalled") return ["warn", `<b>Checklist still open but no progress</b> — let the run finish; the gaps stay visible on the Plan board`];
@@ -1926,6 +1928,24 @@ const PLAN_APP = [["route_discovery", "Routes"], ["authn_authz", "Auth & SSO"], 
 const PLAN_PHASES = [["recon", "Recon"], ["testing", "Testing"], ["correlation", "Correlation"]];
 const COV_WORD = { clean: "clean", found: "finding", na: "n/a", blocked: "needs creds" };
 function covClass(outcome) { return outcome === "found" ? "cov-found" : outcome === "na" ? "cov-na" : outcome === "blocked" ? "cov-blocked" : outcome === "clean" ? "cov-clean" : "cov-pending"; }
+// The mechanical classes operator_battery runs across every host in a cluster (plan.ts BATTERY_CLASSES).
+const PLAN_BATTERY = ["route_discovery", "injection", "misconfig", "known_cve"];
+// Per-host depth, shown on a cluster card: has every live host been run through the mechanical
+// checklist, or is depth still stuck on one representative? Bottleneck = the least-covered class.
+function batteryMeta(t) {
+  const live = t.liveHosts || (t.hosts ? t.hosts.length : 0);
+  if (live < 3) return "";
+  const hc = t.hostClass || {};
+  const na = new Set((t.cells || []).filter((c) => c.outcome === "na").map((c) => c.class));
+  const req = PLAN_BATTERY.filter((k) => !na.has(k));
+  if (!req.length) return "";
+  const done = Math.min.apply(null, req.map((k) => Math.min(hc[k] || 0, live)));
+  const full = done >= live;
+  const anom = t.anomalies || 0;
+  const bat = ` · <span class="${full ? "cov-clean" : "cov-pending"}" title="per-host depth: every live host run through the mechanical battery (${req.join(", ")})">battery ${full ? "✓ all hosts" : num(done) + "/" + num(live)}</span>`;
+  const an = anom ? ` · <span class="needs-creds-tag" title="hosts that answered differently from the cluster — deep-dive individually">${num(anom)} differ</span>` : "";
+  return bat + an;
+}
 const AUTH_BADGE = { credentialed: ["auth-in", "logged in"], auth_wall: ["auth-wall", "auth-walled"], unauthenticated: ["auth-none", "no auth"], unknown: ["auth-unk", "auth?"] };
 function classChips(template, cells) {
   const by = Object.fromEntries((cells || []).map((c) => [c.class, c]));
@@ -1966,7 +1986,7 @@ async function renderPlan(b) {
   const targetCard = (t) => `
     <div class="tgt">
       <div class="tgt-head"><span class="tgt-name">${esc(t.name)} ${authBadge(t.authState)}</span>
-        <span class="tgt-meta">${t.pending.length ? `${t.covered.length}/${PLAN_APP.length} covered` : "fully covered"}${t.blocked && t.blocked.length ? ` · <span class="needs-creds-tag">${t.blocked.length} need creds</span>` : ""}${t.tech ? ` · ${esc(t.tech)}` : ""}${t.hosts && t.hosts.length ? ` · ${plural(t.hosts.length, "host")}` : ""}</span></div>
+        <span class="tgt-meta">${t.pending.length ? `${t.covered.length}/${PLAN_APP.length} covered` : "fully covered"}${t.blocked && t.blocked.length ? ` · <span class="needs-creds-tag">${t.blocked.length} need creds</span>` : ""}${t.tech ? ` · ${esc(t.tech)}` : ""}${t.hosts && t.hosts.length ? ` · ${plural(t.hosts.length, "host")}` : ""}${batteryMeta(t)}</span></div>
       ${classChips(PLAN_APP, t.cells)}
       ${mapRow(t)}
       ${t.skills && t.skills.length ? `<div class="tgt-skills">skills: ${t.skills.map((s) => `<span class="skill-chip">${esc(s)}</span>`).join(" ")}</div>` : ""}

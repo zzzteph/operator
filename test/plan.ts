@@ -5,7 +5,8 @@ import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
-  isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, DEPTH_MIN_EXCHANGES, type PlanState,
+  isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, DEPTH_MIN_EXCHANGES,
+  hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, type PlanState, type TargetCoverage,
 } from "../src/plan";
 import * as store from "../src/store";
 
@@ -216,6 +217,33 @@ ok("gate(depth): enough real exchanges clears the floor",
 ok("gate(depth): an all-na app (claims nothing tested) is exempt, not trapped",
   coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "dead", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: false, cells: APP_KEYS.map((k) => ({ class: k, outcome: "na" })) }] }).kind === "correlation");
 
+// ---- per-host depth gate: every live host in a cluster owes the mechanical battery, not one rep ----
+ok("BATTERY_CLASSES are the 4 mechanical classes, all app classes", BATTERY_CLASSES.length === 4 && BATTERY_CLASSES.every((k) => APP_KEYS.includes(k)) && BATTERY_CLASSES.includes("known_cve") && !BATTERY_CLASSES.includes("access_control"));
+const full = (n: number): Record<string, number> => Object.fromEntries(BATTERY_CLASSES.map((k) => [k, n]));
+const stHostDepth = (liveHosts: number, hostClass: Record<string, number>, extra: Partial<TargetCoverage> = {}): PlanState => ({
+  reconPending: [], scopeGap: [], credsGap: [], claimedLiveHosts: 0, touchedHosts: 0,
+  targets: [{ id: "c1", name: "WP cluster", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }], liveHosts, hostClass, anomalies: 0, ...extra }],
+});
+const gHost = coverageGate(stHostDepth(46, full(1)));   // only the representative checked per class
+ok("gate(host_depth): a cluster checked on one rep blocks with kind host_depth", gHost.blocked && gHost.kind === "host_depth");
+ok("gate(host_depth): message names the cluster, a ratio and operator_battery", gHost.message!.includes("WP cluster") && /\b1\/46\b/.test(gHost.message!) && gHost.message!.includes("operator_battery"));
+ok("gate(host_depth): every host battered on every mechanical class clears it", coverageGate(stHostDepth(46, full(46))).kind !== "host_depth");
+ok("gate(host_depth): a small cluster (< HOST_DEPTH_MIN) never fires", coverageGate(stHostDepth(HOST_DEPTH_MIN - 1, full(1))).kind !== "host_depth");
+ok("gate(host_depth): one lagging battery class still blocks", coverageGate(stHostDepth(46, { ...full(46), known_cve: 10 })).kind === "host_depth");
+ok("gate(host_depth): a battery class na'd cluster-wide is exempt",
+  coverageGate(stHostDepth(46, { route_discovery: 46, injection: 46, misconfig: 46 /* known_cve absent */ }, { cells: [{ class: "known_cve", outcome: "na" }] })).kind !== "host_depth");
+ok("gate(host_depth): deep classes (access_control) are NOT required per host", coverageGate(stHostDepth(46, full(46))).kind !== "host_depth");
+ok("gate(host_depth): fires after depth/auth, before scope", coverageGate({ ...stHostDepth(46, full(1)), scopeGap: ["x.test"] }).kind === "host_depth");
+const gHostAnom = coverageGate(stHostDepth(46, full(46), { hostClass: { ...full(46), known_cve: 20 }, anomalies: 3 }));
+ok("gate(host_depth): surfaces anomalous hosts in the message", gHostAnom.kind === "host_depth" && /3 host/.test(gHostAnom.message!) && /anomal/i.test(gHostAnom.message!));
+// hostDepthGaps unit
+ok("hostDepthGaps: empty for a small cluster", hostDepthGaps({ id: "c", name: "c", covered: [], pending: [], liveHosts: 2, hostClass: {} }).length === 0);
+ok("hostDepthGaps: one gap per under-run battery class, none for deep classes", (() => {
+  const gaps = hostDepthGaps({ id: "c", name: "c", covered: [], pending: [], liveHosts: 10, hostClass: { route_discovery: 10, injection: 4 } });
+  return gaps.length === 3 && gaps.some((g) => g.cls === "injection" && g.done === 4 && g.total === 10) && gaps.some((g) => g.cls === "misconfig") && !gaps.some((g) => g.cls === "access_control");
+})());
+ok("hostDepthGaps: a class executed on more hosts than live is capped, not negative", hostDepthGaps({ id: "c", name: "c", covered: [], pending: [], liveHosts: 5, hostClass: full(99) }).length === 0);
+
 // store round-trip for the application model
 const aid = store.addTarget(sid, { name: "billing app", kind: "app", hosts: ["billing.example.com"], tech: "Rails", authState: "unauthenticated" });
 ok("store: target records its auth state", store.planView(sid).targets.find((t) => t.id === aid)?.authState === "unauthenticated");
@@ -272,6 +300,34 @@ const mmeta = JSON.parse((mrows.find((a) => a.value === "merge.example.com")?.me
 ok("store: merge lands the sweep triage on the existing host", mmeta.via === "sweep" && mmeta.live === true && mmeta.status === 200 && mmeta.title === "Home");
 ok("store: merge keeps prior meta keys it didn't touch", mmeta.resolved === true);
 ok("store: merge leaves a single row (no duplicate asset)", mrows.filter((a) => a.value === "merge.example.com").length === 1);
+
+// store round-trip: per-host coverage (host_checks) → planView hostClass/liveHosts/anomalies → gate
+const bid = store.addTarget(sid, { name: "Drupal cluster", kind: "cluster", hosts: ["d1.example.com", "d2.example.com", "d3.example.com", "d4.example.com"] });
+const recN = store.recordHostChecks(sid, bid, [
+  { host: "d1.example.com", cls: "route_discovery", outcome: "clean" },
+  { host: "D2.EXAMPLE.COM", cls: "route_discovery", outcome: "clean" },          // normalised to match membership
+  { host: "https://d3.example.com/x", cls: "route_discovery", outcome: "found", evidence: "200 hit" }, // url form normalised
+  { host: "d1.example.com", cls: "known_cve", outcome: "clean" },
+  { host: "d4.example.com", cls: "known_cve", outcome: "found", anomaly: true },  // the odd host out
+]);
+ok("store: recordHostChecks counts every valid row", recN === 5);
+let bv = store.planView(sid).targets.find((t) => t.id === bid)! as any;
+ok("store: planView exposes per-class host counts (distinct, normalised)", bv.hostClass.route_discovery === 3 && bv.hostClass.known_cve === 2);
+ok("store: planView exposes liveHosts = membership size", bv.liveHosts === 4);
+ok("store: planView counts anomalous hosts", bv.anomalies === 1);
+ok("store: hostDepthGaps sees the real gaps on the stored cluster", (() => {
+  const gaps = hostDepthGaps(bv);
+  // 4 live hosts; route_discovery 3/4, known_cve 2/4, injection 0/4, misconfig 0/4 → all 4 battery classes gap
+  return gaps.length === 4 && gaps.find((g: any) => g.cls === "route_discovery")!.done === 3 && gaps.find((g: any) => g.cls === "injection")!.done === 0;
+})());
+// re-recording the same (host,class) upserts in place — no double count, outcome updated
+store.recordHostChecks(sid, bid, [{ host: "d1.example.com", cls: "route_discovery", outcome: "found", evidence: "re-run" }]);
+bv = store.planView(sid).targets.find((t) => t.id === bid)! as any;
+ok("store: recordHostChecks upserts (host,class) — no duplicate count", bv.hostClass.route_discovery === 3);
+// battering the rest clears the per-host gate for that class
+store.recordHostChecks(sid, bid, [{ host: "d4.example.com", cls: "route_discovery", outcome: "clean" }]);
+bv = store.planView(sid).targets.find((t) => t.id === bid)! as any;
+ok("store: completing a class across all hosts closes its gap", bv.hostClass.route_discovery === 4 && !hostDepthGaps(bv).some((g: any) => g.cls === "route_discovery"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
