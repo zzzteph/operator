@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
-  derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, type Phase,
+  derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, blockedAttackEvidenceOk, type Phase,
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
@@ -874,11 +874,15 @@ server.registerTool("coverage_record", {
   if ((outcome === "clean" || outcome === "blocked") && !evidence?.trim())
     return refuse(`a ${outcome} result needs evidence — cite the operator_http_request exchange id (or exact command and output)${outcome === "blocked" ? " showing the auth wall (the 401/403)" : ` that shows you actually tested ${cls}`}. Otherwise record it as 'na' with a reason.`);
   // Auth-wall guard: a bare 401/403 on an auth-sensitive class is NOT clean — you couldn't get in to test it.
-  // Force it to 'blocked' so it surfaces as needing credentials instead of a false "no bug here".
+  // It is also not 'blocked' yet: a login is attack surface, so you must attack it before you may leave it.
   if (outcome === "clean" && !recon && isAuthSensitiveClass(cls) && looksLikeAuthWall(evidence))
-    return refuse(`that evidence is an authentication wall (a 401/403 / "requires login"), which does NOT prove ${cls} is clean — you never got in to test it. Record it as outcome 'blocked' (and operator_need_credentials for this app) if you have no credentials, or actually authenticate and test the object/role, then mark clean. A real clean needs evidence of a test performed WITH access, e.g. "as user A, requested user B's 40 object ids, none returned".`);
+    return refuse(`that evidence is an authentication wall (a 401/403 / "requires login"), which does NOT prove ${cls} is clean — you never got in to test it. The wall is not a stop: ATTACK it (username enumeration, default/weak creds, password-reset / registration / SSO abuse, auth-bypass CVEs) and hunt an unauthenticated route to the same objects. If you get in, test the object/role and mark 'clean' with evidence of a test WITH access (e.g. "as user A, requested user B's 40 object ids, none returned"). Only if you genuinely attacked it and still cannot get in, record 'blocked' with what you tried. Never mark it clean on a 401/403.`);
   if (outcome === "clean" && isDiscoveryClass(cls) && !discoveryEvidenceOk(evidence))
     return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 5000 paths from a wordlist, 3 found" or "subfinder: 300 subdomains, 40 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
+  // Credentials never stop exploration: a login wall is attack surface, not a skip. 'blocked' on an
+  // auth-sensitive class is earned only after you ATTACKED the wall and still couldn't get in.
+  if (outcome === "blocked" && isAuthSensitiveClass(cls) && !blockedAttackEvidenceOk(evidence))
+    return refuse(`a login existing is NOT a reason to skip ${cls} — the wall IS the test, and missing credentials never means stop. Before you can record 'blocked', attack it and put what you tried in evidence: username enumeration, default/weak creds and password spraying, password-reset / registration / invite abuse, OAuth/SSO redirect_uri / RelayState / JWT (alg:none) confusion, known auth-bypass CVEs for this stack — AND hunt an unauthenticated route to the same objects (direct API / object ids, IDOR/BOLA without a session, forced browsing, mass assignment, a leaked secret / .env / client_secret you already saw). If you genuinely exhausted all of that and still can't get in, record 'blocked' with that evidence (then operator_need_credentials notes where a human account goes DEEPER). Otherwise leave it pending and keep testing — do NOT mark it blocked.`);
   if (outcome === "na" && !note?.trim())
     return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
   if (outcome === "blocked") store.setTargetAuthState(SESSION!, target, "auth_wall");

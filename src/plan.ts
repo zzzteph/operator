@@ -15,9 +15,12 @@
  */
 import { ipInCidr } from "./scope.ts";
 export type Phase = "recon" | "testing" | "correlation";
-// A recorded cell; absence of a cell = pending. "blocked" = the class was reached but sits behind an
-// authentication wall we have no credentials for — so it is NOT tested (not "clean") and NOT a finding;
-// it marks the app as needing credentials. It still counts as recorded, so the gate never traps on it.
+// A recorded cell; absence of a cell = pending. "blocked" is NOT a skip: a login existing is not a
+// reason to stop testing a class — the wall IS the test. "blocked" is earned only after you attacked
+// the wall (enumeration, default/weak creds, reset/registration/SSO abuse, auth-bypass CVEs) AND looked
+// for an unauthenticated route to the same objects, and still could not get in. A bare 401/403 is not
+// blocked — it is untested, so it stays pending and the gate keeps pushing. Lack of credentials never
+// stops exploration; it only means a human account would take you DEEPER than you already pushed.
 export type Outcome = "clean" | "found" | "na" | "blocked";
 
 // What we know about getting into an application. Drives whether an auth wall reads as "needs
@@ -38,6 +41,19 @@ export function isAuthSensitiveClass(k: string): boolean { return AUTH_SENSITIVE
 const AUTH_WALL_RE = /(^|[^0-9])(401|403)([^0-9]|$)|\b(unauthoriz(?:ed|ation)|unauthenticated|forbidden|requires?\s+(?:auth|authentication|login|a?\s*token|credential|sign[- ]?in)|before\s+resolver|login\s+required|not\s+logged\s+in|needs?\s+(?:auth|login|credential)|auth\s+wall|behind\s+(?:a\s+)?login)\b/i;
 export function looksLikeAuthWall(evidence: string | undefined): boolean {
   return AUTH_WALL_RE.test(evidence ?? "");
+}
+
+// A login wall is attack surface, not a stop. You may only record "blocked" on an auth-sensitive class
+// after you ATTACKED the wall and still couldn't get in — the evidence must name a concrete attempt:
+// user enumeration, default/weak creds or password spraying, password-reset/registration/invite abuse,
+// OAuth/SSO redirect_uri/RelayState/JWT confusion, a known auth-bypass CVE, OR an unauthenticated route
+// to the same objects (direct API/object ids, IDOR/BOLA without a session, forced browsing, mass
+// assignment, a leaked secret/.env/client_secret). "It needs a login" is not an attack — that stays
+// pending (untested), so operator keeps exploring instead of coasting to done on missing credentials.
+const AUTH_ATTACK_RE = /default[- ]?(?:cred|account|password|login)|weak[- ]?(?:cred|password)|admin[:/]admin|test[:/]test|common password|credential stuffing|password spray|brute[- ]?forc|\bbrute\b|enumerat|username oracle|account exists|password reset|forgot password|reset token|registrat|sign[- ]?up|self[- ]?regist|\binvite\b|\bjwt\b|\boauth\b|\boidc\b|\bsaml\b|redirect_uri|relaystate|id_token|token forg|alg[:= ]?none|session fixation|\bcsrf\b|bypass|cve-\d|known cve|forced brows|verb tamper|method tamper|unauthenticated|without (?:a )?(?:session|login|auth|token)|\/api\b|rest api|\bidor\b|\bbola\b|direct object|mass assign|object id|graphql|introspection|client_secret|\.env\b|leaked (?:secret|token|key)|hardcoded/i;
+export function blockedAttackEvidenceOk(evidence: string | undefined): boolean {
+  const e = (evidence ?? "").trim();
+  return e.length >= 24 && AUTH_ATTACK_RE.test(e);
 }
 
 // Recon checklist — the must-do discovery floor (the "recon_surface" phase). Global, recorded
@@ -447,21 +463,22 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         `it and note what you enumerated. Don't finish while whole in-scope domains are untested.`,
     };
   }
-  // credentials: every registered target is covered, but some are only "covered" because their core
-  // sits behind a login we never got past. Push once to make the agent exhaust the pre-auth surface and
-  // record the gap out loud (operator_need_credentials), instead of quietly calling an auth wall clean.
+  // credentials: every registered target is covered, but some are "covered" only because their core
+  // sits behind a login. A login is attack surface, not a stop — push once to make the agent ATTACK the
+  // wall and hunt unauthenticated routes to the same objects. Missing credentials never ends the run.
   const creds = st.credsGap ?? [];
   if (creds.length && !opts.credsNudged) {
     const show = creds.slice(0, 8).join(", ") + (creds.length > 8 ? `, and ${creds.length - 8} more` : "");
     return {
       phase, blocked: true, kind: "credentials",
-      message: `${creds.length} app(s) sit behind a login you could not get past, so they were tested only ` +
-        `UNAUTHENTICATED: ${show}. A 401/403 is "I couldn't get in", not "no bug" — their real surface ` +
-        `(access control / IDOR / BOLA, privilege escalation, business logic) is untested. For each: ` +
-        `(1) make sure you exhausted the pre-auth surface — registration, password-reset, invite and OAuth/SSO ` +
-        `flows, source maps, API docs/introspection, and any object reachable without a session; ` +
-        `(2) call operator_need_credentials(target, reason) so the operator sees exactly what to provision. ` +
-        `Then reply DONE.`,
+      message: `${creds.length} app(s) sit behind a login: ${show}. A login is NOT a stop — it is the test. ` +
+        `Not having credentials never means skip. For each, ATTACK the wall before you leave it: username ` +
+        `enumeration, default/weak creds and password spraying, password-reset/registration/invite abuse, ` +
+        `OAuth/SSO redirect_uri/RelayState/JWT confusion, known auth-bypass CVEs for the stack — AND hunt an ` +
+        `unauthenticated route to the same objects (direct API/object ids, IDOR/BOLA without a session, forced ` +
+        `browsing, mass assignment, a leaked secret/.env/client_secret you already saw). Only once you have ` +
+        `genuinely exhausted those does operator_need_credentials(target, reason) note where a human account ` +
+        `would go DEEPER — it records the gap, it does not end your work. Reply DONE once the walls are attacked.`,
     };
   }
   // correlation: every target covered. Push once toward chaining, then allow the finish through.

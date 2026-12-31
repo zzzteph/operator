@@ -39,9 +39,12 @@ ok("browser-first, always for a single-page app", /single-page app/i.test(b) && 
 ok("tells the agent to map the application", b.includes("operator_app_map"));
 ok("maps features/objects/roles for IDOR/BOLA", /features/i.test(b) && /object/i.test(b) && b.includes("IDOR/BOLA"));
 ok("go deep on a few apps, not sweep", /deep on one or two/i.test(b));
-ok("a 401/403 is not clean", /401\/403 is NOT clean/.test(b) && b.includes("blocked"));
+ok("a 401/403 is neither clean nor (alone) blocked", /401\/403 is never 'clean'/.test(b) && b.includes("blocked"));
+ok("a login wall is attack surface, not a stop", /login IS the attack surface/.test(b) || /login is the test/i.test(b));
+ok("names concrete auth attacks before blocked", /password spray/i.test(b) && /auth-bypass CVEs/i.test(b) && /unauthenticated route/i.test(b));
+ok("missing credentials never stops the run", /no credentials never/i.test(b) || /never lets you\s+skip/i.test(b) || /never a reason to stop/i.test(b));
 ok("demands credentials via the tool", b.includes("operator_need_credentials"));
-ok("auth-sensitive clean on a 401 is refused", /refuse it/i.test(b) || /operator will refuse/i.test(b));
+ok("auth-sensitive clean on a 401 is refused", /operator refuses/i.test(b) || /operator will refuse/i.test(b));
 
 // keep tool output lean (context frugality)
 ok("tells the agent to keep tool output small", b.includes("Keep tool output small") && /head\/grep\/jq/.test(b));

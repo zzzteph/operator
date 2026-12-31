@@ -5,7 +5,7 @@ import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
-  isAuthSensitiveClass, looksLikeAuthWall, credsGapOf, DEPTH_MIN_EXCHANGES,
+  isAuthSensitiveClass, looksLikeAuthWall, blockedAttackEvidenceOk, credsGapOf, DEPTH_MIN_EXCHANGES,
   hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, RECON_COMPLETE_MIN, type PlanState, type TargetCoverage,
 } from "../src/plan";
 import { cidrSize, ipInCidr } from "../src/scope";
@@ -154,6 +154,18 @@ ok("auth-wall evidence: 403 forbidden is a wall", looksLikeAuthWall("403 Forbidd
 ok("auth-wall evidence: 'requires login' is a wall", looksLikeAuthWall("the deals API requires login"));
 ok("auth-wall evidence: a real test is not a wall", !looksLikeAuthWall("fuzzed 40 ids as user A, none leaked user B's data"));
 ok("auth-wall evidence: a 200 result is not a wall", !looksLikeAuthWall("got HTTP 200, reflected param, no XSS"));
+
+// blockedAttackEvidenceOk: 'blocked' on an auth-sensitive class is earned only after attacking the wall.
+// A login merely existing is not an attack → stays untested (false); naming a concrete attempt → true.
+ok("blocked-attack: a bare login wall is NOT enough", !blockedAttackEvidenceOk("TYPO3 backend login form, requires credentials"));
+ok("blocked-attack: a 401 alone is NOT enough", !blockedAttackEvidenceOk("wp-admin returns 401, no credentials"));
+ok("blocked-attack: empty/short is rejected", !blockedAttackEvidenceOk("") && !blockedAttackEvidenceOk(undefined) && !blockedAttackEvidenceOk("403"));
+ok("blocked-attack: default-cred spray attempt passes", blockedAttackEvidenceOk("tried admin:admin and 20 default creds, all 401"));
+ok("blocked-attack: user enumeration + spray passes", blockedAttackEvidenceOk("username enumeration via /?author=1, then password spray failed"));
+ok("blocked-attack: unauthenticated API/IDOR probe passes", blockedAttackEvidenceOk("checked /api/v3 for IDOR without a session, still 401"));
+ok("blocked-attack: SSO/JWT confusion attempt passes", blockedAttackEvidenceOk("OAuth redirect_uri swap and JWT alg:none both rejected"));
+ok("blocked-attack: leaked-secret pivot attempt passes", blockedAttackEvidenceOk("leaked client_secret from .env did not unlock the token endpoint"));
+ok("blocked-attack: an auth-bypass CVE attempt passes", blockedAttackEvidenceOk("tested CVE-2024-1234 auth bypass on /admin, patched"));
 
 // credsGapOf: an app is a creds gap when auth-walled, or an auth-sensitive class is blocked
 ok("credsGap: auth_wall app is a gap", JSON.stringify(credsGapOf([{ name: "portal", authState: "auth_wall" }])) === JSON.stringify(["portal"]));

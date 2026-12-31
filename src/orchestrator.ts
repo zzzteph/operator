@@ -237,10 +237,15 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     login/SSO surface) — work the top items to a result instead of re-scanning. Then cover every class and record it with`,
     `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested WITH the access it needs`,
     `     — cite the operator_http_request exchange id or the exact command), found (and record the finding),`,
-    `     blocked (the class sits behind a login you have no credentials for — a 401/403 is NOT clean, it means`,
-    `     untested), or na (does not apply — say why). A bare 401/403 on access control, auth or business logic is`,
-    `     'blocked', never 'clean'. Recording a class is how operator knows it was examined; a class left blank`,
-    `     counts as untested and the run will send you back to it.`,
+    `     blocked, or na (does not apply — say why). 'blocked' is NOT a skip and missing credentials never stop`,
+    `     you: a login is attack surface, not a wall you note and leave. You may record 'blocked' on auth, access`,
+    `     control or business logic ONLY after you attacked the login and still couldn't get in — enumerate users,`,
+    `     try default/weak creds and password spraying, abuse password-reset/registration/SSO (redirect_uri,`,
+    `     RelayState, JWT alg:none), check known auth-bypass CVEs, AND hunt an unauthenticated route to the same`,
+    `     objects (direct API/object ids, IDOR/BOLA with no session, forced browsing, mass assignment, a leaked`,
+    `     secret/.env you already saw) — put what you tried in evidence. A bare 401/403 is never 'clean' and never`,
+    `     'blocked'; it stays untested, and operator will send you back to attack it. A class left blank counts as`,
+    `     untested too.`,
     `     PER-HOST DEPTH — the rule that makes a thousand-host range as real as one box: a host discovered in a range`,
     `     is owed the SAME examination as one you'd submit on its own. Clustering decides WHAT to check, never WHICH`,
     `     hosts to check — there is no such thing as a host you mapped but didn't test. Once you have confirmed a`,
@@ -325,13 +330,16 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `credentials, test accounts or cards were given in CONTEXT above, log in and test the real features: access`,
     `control between accounts, privilege escalation, tampering with actions, logic you can abuse. If an application is`,
     `gated by a login (DigiD, eHerkenning, SAML, OIDC, a password form) and you have no credentials for it, that is`,
-    `not a dead end — work the pre-auth surface hard first: the login, SSO and password-reset flows themselves`,
-    `(redirect_uri and RelayState abuse, signature and IdP confusion, token and session handling), self-registration,`,
-    `forced-browsing to authenticated endpoints, and any API object you can reach. Only once you have genuinely worked`,
-    `that surface and it is still walled, record it honestly: mark the auth-gated classes 'blocked' and call`,
-    `operator_need_credentials(target, reason) naming what account/role would unlock it — so the operator sees exactly`,
-    `what to provision. That is far better than quietly marking a login wall clean; a 401 is "I couldn't get in", not`,
-    `"no bug". Never record an auth-sensitive class clean on the strength of a 401/403 — operator will refuse it.`,
+    `NOT a dead end and NOT a reason to stop — the login IS the attack surface. Having no credentials never lets you`,
+    `skip a class or end the run. ATTACK the wall: enumerate users; try default/weak creds and password spraying;`,
+    `abuse the password-reset, registration/invite and SSO flows (redirect_uri and RelayState abuse, signature and`,
+    `IdP confusion, JWT alg:none, token and session handling); check known auth-bypass CVEs for the stack; and hunt`,
+    `an unauthenticated route to the same objects — direct API/object ids, IDOR/BOLA with no session, forced browsing,`,
+    `mass assignment, and any secret/.env/client_secret you already found. Only once you have genuinely attacked all`,
+    `of that and are still locked out may you mark the auth-gated classes 'blocked' (with what you tried as evidence)`,
+    `and call operator_need_credentials(target, reason) — which NOTES where a human account would take you DEEPER, it`,
+    `does not end your work. A 401/403 is never 'clean' and, on its own, never 'blocked' either — operator refuses`,
+    `both and sends you back to attack the wall.`,
     ``,
     `Finish only when the goal is covered across the whole scope — every registered target actually tested and its`,
     `checklist covered (operator_plan_get shows what is still open), not merely listed — then reply with DONE on the`,
@@ -360,9 +368,11 @@ export function childBrief(scope: ScopeEntry[]): string {
     `once and replay it across every app in the group, noting where each one differs. Dig into what each application`,
     `does — authenticated flows, access control (IDOR/BOLA), business logic, file handling, state-changing actions —`,
     `not just its banner; go after injection, SSRF, exposed admin/config, and known CVEs too. Use any credentials from`,
-    `the context to log in and test real features; if an app is login-gated and you have none, work the`,
-    `login/SSO/registration/password-reset surface, then mark its auth-gated classes 'blocked' and call`,
-    `operator_need_credentials(target, reason) rather than skipping it or calling a 401 clean.`,
+    `the context to log in and test real features; if an app is login-gated and you have none, do NOT skip it — the`,
+    `login is the test. Attack it (user enumeration, default/weak creds, password-reset/registration/SSO abuse,`,
+    `auth-bypass CVEs) and hunt an unauthenticated route to the same objects; only after that may you mark the`,
+    `auth-gated classes 'blocked' (with what you tried) and call operator_need_credentials(target, reason) to note`,
+    `where a human account goes deeper. Never skip it or call a 401 clean.`,
     `Cataloguing endpoints is not the job; confirming and proving issues is. A slice you only enumerated is not done.`,
     `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
     `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
@@ -547,8 +557,11 @@ export function unfinishedNudge(count: number, titles: string[]): string {
   return `operator: you replied DONE, but ${count} ${count === 1 ? "hypothesis is" : "hypotheses are"} still open ` +
     `(proposed) and untested:\n${list}${more}\nA run is not finished while your own leads are unexamined. Go through each ` +
     `one now: either test the application to a result and operator_hypothesis_update it to confirmed or refuted with ` +
-    `evidence, or — if you are deliberately not pursuing it — update it to abandoned with a one-line reason (for a ` +
-    `login-gated app with no credentials, that reason is "needs credentials"). Reply DONE again only once none are left proposed.`;
+    `evidence, or — if you are deliberately not pursuing it — update it to abandoned with a one-line reason. ` +
+    `"Needs credentials" is NOT an acceptable reason on its own: a login is attack surface, so first attack it ` +
+    `(enumeration, default/weak creds, reset/registration/SSO abuse, auth-bypass CVEs, and an unauthenticated route ` +
+    `to the same objects); only if that genuinely fails is the reason "attacked the login (how) and still walled — a ` +
+    `human account would go deeper". Reply DONE again only once none are left proposed.`;
 }
 
 // The verify gate sends this when the agent says DONE while recorded findings have not been run
