@@ -39,6 +39,10 @@ ok("browser-first, always for a single-page app", /single-page app/i.test(b) && 
 ok("tells the agent to map the application", b.includes("operator_app_map"));
 ok("maps features/objects/roles for IDOR/BOLA", /features/i.test(b) && /object/i.test(b) && b.includes("IDOR/BOLA"));
 ok("go deep on a few apps, not sweep", /deep on one or two/i.test(b));
+ok("crawls each live app with katana", /katana/i.test(b) && /crawl/i.test(b));
+ok("content-brutes with ffuf + the paths wordlist", /ffuf/i.test(b) && /paths\.txt/.test(b));
+ok("runs nuclei exposure templates per app", /nuclei/i.test(b) && /tags exposure/i.test(b));
+ok("no one giant nuclei blast as coverage", /giant blast/i.test(b) && /per app or per cluster/i.test(b));
 ok("a 401/403 is neither clean nor (alone) blocked", /401\/403 is never 'clean'/.test(b) && b.includes("blocked"));
 ok("a login wall is attack surface, not a stop", /login IS the attack surface/.test(b) || /login is the test/i.test(b));
 ok("names concrete auth attacks before blocked", /password spray/i.test(b) && /auth-bypass CVEs/i.test(b) && /unauthenticated route/i.test(b));

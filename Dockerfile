@@ -11,6 +11,7 @@ FROM oven/bun:1.4-alpine
 
 RUN apk add --no-cache \
       bash ca-certificates bind-tools nmap wget curl git python3 \
+      ffuf \
       chromium nss freetype harfbuzz ttf-freefont \
       libstdc++ libgcc tini \
     && update-ca-certificates \

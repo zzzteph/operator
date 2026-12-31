@@ -46,8 +46,9 @@ export const DEFAULT_SKILLS: Skill[] = [
     body: [
       "[ ] Subdomains: crt.sh / certspotter CT logs + subfinder/amass (passive, all sources); reconcile CDN/LB/stale hosts.",
       "[ ] Live + fingerprint: httpx (status, title, tech, server/x-powered-by); map framework/lib versions → CVE lookup.",
-      "[ ] URLs: katana/gau/waybackurls + mine JS bundles & .map sourcemaps for endpoints, /api/ routes, hidden/feature-flag paths.",
-      "[ ] Content discovery: ffuf/dirsearch; keep 200/301/401/403; sensitive files .env .git/config wp-config web.config backup.sql swagger openapi.json.",
+      "[ ] URLs: crawl each live app with katana (katana -u URL -jc -kf all -d 3) + gau/waybackurls; mine JS bundles & .map sourcemaps for endpoints, /api/ routes, hidden/feature-flag paths.",
+      "[ ] Content discovery: ffuf against the seeded paths wordlist (ffuf -w data/paths.txt -u URL/FUZZ -mc 200,204,301,302,307,401,403); keep 200/301/401/403; sensitive files .env .git/config wp-config web.config backup.sql swagger openapi.json.",
+      "[ ] Exposures: nuclei -tags exposure,config,backup,files,panel per app/cluster → exposed .git/.env/configs/backups/panels + known-CVE misconfig; READ the hits and record each, don't fire one giant blast across hundreds of hosts as 'coverage'.",
       "[ ] Params: arjun/paramspider; note every URL-accepting feature (import, webhook, preview, image/PDF gen) and upload/download handler.",
       "[ ] Grep JS for secrets + DOM sinks (innerHTML, document.write, eval, postMessage handlers).",
       "[ ] Subdomain takeover: dangling CNAME → NXDOMAIN / vanished NS; match provider fingerprint, then confirm by claiming + benign proof.",
