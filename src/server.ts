@@ -16,6 +16,7 @@ import { listModels, verifyProvider } from "./verify.ts";
 import { VERSION } from "./version.ts";
 import { validateSkill, type Skill } from "./skills.ts";
 import * as exportArtifacts from "./export.ts";
+import { zipSync } from "./zip.ts";
 
 const DIR = new URL("../web/", import.meta.url).pathname;
 store.open();
@@ -357,6 +358,28 @@ const server = Bun.serve({
         return new Response(JSON.stringify(store.exportAll(xm[1]!), null, 2), {
           headers: { "content-type": "application/json",
                      "content-disposition": `attachment; filename="${xm[1]}.json"` },
+        });
+      }
+      // The default download: analytics + logs (+ report/SARIF) bundled into one compressed .zip.
+      // JSON/NDJSON exports run to tens of MB raw; deflate takes them to a few. The individual
+      // .json/.jsonl/.md/.sarif endpoints above stay for anyone who wants a single raw file.
+      const zm = p.match(/^\/api\/sessions\/([^/]+)\/export\.zip$/);
+      if (zm && req.method === "GET") {
+        const s = store.getSession(zm[1]!);
+        if (!s) return bad("no such session", 404);
+        const id = zm[1]!;
+        const logFile = Bun.file(log.logPath(id));
+        const logBytes = (await logFile.exists()) ? new Uint8Array(await logFile.arrayBuffer()) : new Uint8Array(0);
+        const findings = store.boardOf(id).findings as any;
+        const entries = [
+          { name: `${id}/analytics.json`, data: JSON.stringify(store.exportAll(id), null, 2) },
+          { name: `${id}/log.jsonl`, data: logBytes },
+          { name: `${id}/report.md`, data: exportArtifacts.toReport(s as any, findings) },
+          { name: `${id}/findings.sarif`, data: JSON.stringify(exportArtifacts.toSarif(s as any, findings), null, 2) },
+        ];
+        return new Response(zipSync(entries), {
+          headers: { "content-type": "application/zip",
+                     "content-disposition": `attachment; filename="${id}.zip"` },
         });
       }
       const sfm = p.match(/^\/api\/sessions\/([^/]+)\/findings\.sarif$/);
