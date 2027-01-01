@@ -15,46 +15,19 @@
  */
 import { ipInCidr } from "./scope.ts";
 export type Phase = "recon" | "testing" | "correlation";
-// A recorded cell; absence of a cell = pending. "blocked" is NOT a skip: a login existing is not a
-// reason to stop testing a class — the wall IS the test. "blocked" is earned only after you attacked
-// the wall (enumeration, default/weak creds, reset/registration/SSO abuse, auth-bypass CVEs) AND looked
-// for an unauthenticated route to the same objects, and still could not get in. A bare 401/403 is not
-// blocked — it is untested, so it stays pending and the gate keeps pushing. Lack of credentials never
-// stops exploration; it only means a human account would take you DEEPER than you already pushed.
+// A recorded cell; absence of a cell = pending. Outcomes: "clean" (tested, nothing found — with
+// evidence of what you exercised), "found" (a lead/finding), "na" (does not apply, with a reason),
+// "blocked" (you attacked it and genuinely could not get through from here — a WAF, a role you lack,
+// a login with no way past). A login is just one feature among many: if there is no way in, THAT class
+// is blocked, and you keep exploring every other thing the app exposes. A login never stops a run.
 export type Outcome = "clean" | "found" | "na" | "blocked";
 
-// What we know about getting into an application. Drives whether an auth wall reads as "needs
-// credentials" (the real surface is untested) rather than being silently marked clean.
+// An optional label for an app's login posture — whether a login exists and whether we got in. Purely
+// informational: it is shown on the board and may inform testing, but it never gates or ends the run.
 export type AuthState = "unknown" | "unauthenticated" | "credentialed" | "auth_wall";
 export const AUTH_STATES: AuthState[] = ["unknown", "unauthenticated", "credentialed", "auth_wall"];
 
 export interface RiskClass { key: string; label: string; }
-
-// Classes where a 401/403 means "I couldn't get in to test this", not "there is no bug here". You have
-// to be authenticated to tell whether access control, auth/session handling or business logic is sound,
-// so a bare auth wall on these is a BLOCKED (needs-credentials) result, never clean.
-export const AUTH_SENSITIVE_CLASSES = ["authn_authz", "access_control", "business_logic"];
-export function isAuthSensitiveClass(k: string): boolean { return AUTH_SENSITIVE_CLASSES.includes(k); }
-
-// Evidence that is really just "I hit the login wall" — a 401/403, "requires auth", "before resolver",
-// "unauthenticated". On an auth-sensitive class this is a blocked result, not proof the class is clean.
-const AUTH_WALL_RE = /(^|[^0-9])(401|403)([^0-9]|$)|\b(unauthoriz(?:ed|ation)|unauthenticated|forbidden|requires?\s+(?:auth|authentication|login|a?\s*token|credential|sign[- ]?in)|before\s+resolver|login\s+required|not\s+logged\s+in|needs?\s+(?:auth|login|credential)|auth\s+wall|behind\s+(?:a\s+)?login)\b/i;
-export function looksLikeAuthWall(evidence: string | undefined): boolean {
-  return AUTH_WALL_RE.test(evidence ?? "");
-}
-
-// A login wall is attack surface, not a stop. You may only record "blocked" on an auth-sensitive class
-// after you ATTACKED the wall and still couldn't get in — the evidence must name a concrete attempt:
-// user enumeration, default/weak creds or password spraying, password-reset/registration/invite abuse,
-// OAuth/SSO redirect_uri/RelayState/JWT confusion, a known auth-bypass CVE, OR an unauthenticated route
-// to the same objects (direct API/object ids, IDOR/BOLA without a session, forced browsing, mass
-// assignment, a leaked secret/.env/client_secret). "It needs a login" is not an attack — that stays
-// pending (untested), so operator keeps exploring instead of coasting to done on missing credentials.
-const AUTH_ATTACK_RE = /default[- ]?(?:cred|account|password|login)|weak[- ]?(?:cred|password)|admin[:/]admin|test[:/]test|common password|credential stuffing|password spray|brute[- ]?forc|\bbrute\b|enumerat|username oracle|account exists|password reset|forgot password|reset token|registrat|sign[- ]?up|self[- ]?regist|\binvite\b|\bjwt\b|\boauth\b|\boidc\b|\bsaml\b|redirect_uri|relaystate|id_token|token forg|alg[:= ]?none|session fixation|\bcsrf\b|bypass|cve-\d|known cve|forced brows|verb tamper|method tamper|unauthenticated|without (?:a )?(?:session|login|auth|token)|\/api\b|rest api|\bidor\b|\bbola\b|direct object|mass assign|object id|graphql|introspection|client_secret|\.env\b|leaked (?:secret|token|key)|hardcoded/i;
-export function blockedAttackEvidenceOk(evidence: string | undefined): boolean {
-  const e = (evidence ?? "").trim();
-  return e.length >= 24 && AUTH_ATTACK_RE.test(e);
-}
 
 // Recon checklist — the must-do discovery floor (the "recon_surface" phase). Global, recorded
 // once against the virtual target "recon".
@@ -139,7 +112,6 @@ export interface PlanState {
   reconPending: string[];     // recon class keys still uncovered
   targets: TargetCoverage[];  // real targets (recon excluded)
   scopeGap?: string[];        // in-scope domains with no registered target (breadth blind spots)
-  credsGap?: string[];        // app names behind an auth wall, tested only unauthenticated (names)
   claimedHosts?: number;      // most live/resolved hosts the agent's own recon evidence claims to have found
   hostAssets?: number;        // in-scope hosts actually recorded in the asset graph (operator_asset_record)
   claimedLiveHosts?: number;  // live (httpx-reachable) hosts the agent's recon evidence claims — the explorable surface
@@ -179,20 +151,6 @@ export const RECON_COMPLETE_MIN = 1;
 export const BATTERY_CLASSES = ["route_discovery", "injection", "misconfig", "known_cve"];
 export const DEEP_CLASSES = ["authn_authz", "access_control", "ssrf", "business_logic"];
 export const HOST_DEPTH_MIN = 3;
-
-// An application needs credentials when its core is behind a login it couldn't get past: it was flagged
-// auth_wall, or an auth-sensitive class on it is blocked. These apps were tested only at the pre-auth
-// surface, so their real attack surface is untested — surfaced to the operator, never counted as clean.
-export interface CredGapTarget { name: string; authState?: string; cells?: { class: string; outcome: string }[]; }
-export function credsGapOf(targets: CredGapTarget[]): string[] {
-  const out: string[] = [];
-  for (const t of targets || []) {
-    const walled = t.authState === "auth_wall";
-    const blockedSensitive = (t.cells || []).some((c) => c.outcome === "blocked" && isAuthSensitiveClass(c.class));
-    if (walled || blockedSensitive) out.push(t.name);
-  }
-  return out;
-}
 
 /** Classes in `keys` that have no recorded cell in `covered`. */
 export function pendingOf(keys: string[], covered: Iterable<string>): string[] {
@@ -303,7 +261,7 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export type GateKind = "recon" | "recon_ingest" | "sweep" | "recon_complete" | "testing" | "auth" | "depth" | "host_depth" | "scope" | "credentials" | "correlation";
+export type GateKind = "recon" | "recon_ingest" | "sweep" | "recon_complete" | "testing" | "depth" | "host_depth" | "scope" | "correlation";
 export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
@@ -311,7 +269,7 @@ export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind;
  * single concrete next step is. Never traps: the orchestrator caps how many times it pushes
  * back, and a genuinely-stuck class can be closed with an `na` cell and a reason.
  */
-export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean; credsNudged?: boolean; hints?: string[] } = {}): GateDecision {
+export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean; hints?: string[] } = {}): GateDecision {
   const phase = derivePhase(st);
   if (phase === "recon") {
     const bits: string[] = [];
@@ -392,23 +350,6 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         `(clean with evidence, found linked to a finding, or na with a reason). operator_plan_get shows the full board.`,
     };
   }
-  // AUTH POSTURE: every registered app must have a decided posture before the run can finish.
-  // "unknown" is a decision never made — and it is exactly how this run slips past the credentials
-  // gate below (which keys on auth_wall). On a mass scan the cheap path is to register an app, poke
-  // its front door unauthenticated, and never establish whether a login even exists. Force the call.
-  const undecided = st.targets.filter((t) => !t.authState || t.authState === "unknown");
-  if (undecided.length) {
-    const show = undecided.slice(0, 8).map((t) => t.name).join(", ") + (undecided.length > 8 ? `, and ${undecided.length - 8} more` : "");
-    return {
-      phase, blocked: true, kind: "auth",
-      message: `${undecided.length} app(s) have no decided auth posture: ${show}. "unknown" means you never` +
-        ` established whether there is a login — and the bugs that matter (access control, IDOR/BOLA, privilege` +
-        ` escalation, business logic) live behind one. For each, set it with operator_target_add: "unauthenticated"` +
-        ` (no login exists, the app is open), "credentialed" (you logged in and tested the real features), or` +
-        ` "auth_wall" (a login exists and you could not get past it — then call operator_need_credentials naming the` +
-        ` account you need). Decide every app before you finish.`,
-    };
-  }
   // DEPTH FLOOR: the checklist is filled, but some apps were barely touched — registered and checked
   // off without real interaction. A cell is a claim; real requests or a browser map are the proof.
   // This is the core of the perimeter-not-apps failure: 16 targets, 30 requests, 0 browser opens.
@@ -461,24 +402,6 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
         `target yet: ${show}. Enumerate each (subdomains + live-host probe) and register every live in-scope app as a ` +
         `target with operator_target_add. If a domain genuinely has no reachable in-scope app, still add one target for ` +
         `it and note what you enumerated. Don't finish while whole in-scope domains are untested.`,
-    };
-  }
-  // credentials: every registered target is covered, but some are "covered" only because their core
-  // sits behind a login. A login is attack surface, not a stop — push once to make the agent ATTACK the
-  // wall and hunt unauthenticated routes to the same objects. Missing credentials never ends the run.
-  const creds = st.credsGap ?? [];
-  if (creds.length && !opts.credsNudged) {
-    const show = creds.slice(0, 8).join(", ") + (creds.length > 8 ? `, and ${creds.length - 8} more` : "");
-    return {
-      phase, blocked: true, kind: "credentials",
-      message: `${creds.length} app(s) sit behind a login: ${show}. A login is NOT a stop — it is the test. ` +
-        `Not having credentials never means skip. For each, ATTACK the wall before you leave it: username ` +
-        `enumeration, default/weak creds and password spraying, password-reset/registration/invite abuse, ` +
-        `OAuth/SSO redirect_uri/RelayState/JWT confusion, known auth-bypass CVEs for the stack — AND hunt an ` +
-        `unauthenticated route to the same objects (direct API/object ids, IDOR/BOLA without a session, forced ` +
-        `browsing, mass assignment, a leaked secret/.env/client_secret you already saw). Only once you have ` +
-        `genuinely exhausted those does operator_need_credentials(target, reason) note where a human account ` +
-        `would go DEEPER — it records the gap, it does not end your work. Reply DONE once the walls are attacked.`,
     };
   }
   // correlation: every target covered. Push once toward chaining, then allow the finish through.

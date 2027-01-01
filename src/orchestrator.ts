@@ -246,15 +246,12 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     login/SSO surface) — work the top items to a result instead of re-scanning. Then cover every class and record it with`,
     `     operator_coverage_record: ${plan.APP_KEYS.join(", ")}. Mark each clean (tested WITH the access it needs`,
     `     — cite the operator_http_request exchange id or the exact command), found (and record the finding),`,
-    `     blocked, or na (does not apply — say why). 'blocked' is NOT a skip and missing credentials never stop`,
-    `     you: a login is attack surface, not a wall you note and leave. You may record 'blocked' on auth, access`,
-    `     control or business logic ONLY after you attacked the login and still couldn't get in — enumerate users,`,
-    `     try default/weak creds and password spraying, abuse password-reset/registration/SSO (redirect_uri,`,
-    `     RelayState, JWT alg:none), check known auth-bypass CVEs, AND hunt an unauthenticated route to the same`,
-    `     objects (direct API/object ids, IDOR/BOLA with no session, forced browsing, mass assignment, a leaked`,
-    `     secret/.env you already saw) — put what you tried in evidence. A bare 401/403 is never 'clean' and never`,
-    `     'blocked'; it stays untested, and operator will send you back to attack it. A class left blank counts as`,
-    `     untested too.`,
+    `     blocked, or na (does not apply — say why). 'blocked' means you actually attacked the class and genuinely`,
+    `     could not get through from here (a WAF, a role you lack, a login with no way past) — put what you tried in`,
+    `     evidence; it is not a skip. A login is just ONE feature: if there is no way in, mark that one class blocked`,
+    `     and keep testing everything else the app exposes — its public API, objects, uploads, workflows, static`,
+    `     files, known CVEs. Never stop on a login and never fixate on it; the bugs are just as often in the`,
+    `     functionality around it. A class left blank counts as untested.`,
     `     PER-HOST DEPTH — the rule that makes a thousand-host range as real as one box: a host discovered in a range`,
     `     is owed the SAME examination as one you'd submit on its own. Clustering decides WHAT to check, never WHICH`,
     `     hosts to check — there is no such thing as a host you mapped but didn't test. Once you have confirmed a`,
@@ -273,8 +270,7 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     is often the pivot the identical hosts don't give you. operator surfaces these as named leads; chain them.`,
     `Registering a target is the START of work on it, not the finish. A big scope tempts you to register many apps,`,
     `poke each one's front door with a curl or two, and move on — that finds only the perimeter (version banners,`,
-    `introspection, health pages), never the application bugs. operator holds you to a floor per app: you must decide`,
-    `its auth posture (unauthenticated / credentialed / auth_wall — never leave it "unknown"), and you must actually`,
+    `introspection, health pages), never the application bugs. operator holds you to a floor per app: you must actually`,
     `interact with it — open it in a browser or send real requests against its real features — before its checklist`,
     `counts. An app you only read from the outside is untested, however many classes you tick. Go deep on the apps you`,
     `have before you reach for more.`,
@@ -337,18 +333,16 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `from the rendered UI, the API calls it fires, JS bundles), and actually`,
     `test access control between accounts and roles — that beats running one more scanner over fifty hosts. If`,
     `credentials, test accounts or cards were given in CONTEXT above, log in and test the real features: access`,
-    `control between accounts, privilege escalation, tampering with actions, logic you can abuse. If an application is`,
-    `gated by a login (DigiD, eHerkenning, SAML, OIDC, a password form) and you have no credentials for it, that is`,
-    `NOT a dead end and NOT a reason to stop — the login IS the attack surface. Having no credentials never lets you`,
-    `skip a class or end the run. ATTACK the wall: enumerate users; try default/weak creds and password spraying;`,
-    `abuse the password-reset, registration/invite and SSO flows (redirect_uri and RelayState abuse, signature and`,
-    `IdP confusion, JWT alg:none, token and session handling); check known auth-bypass CVEs for the stack; and hunt`,
-    `an unauthenticated route to the same objects — direct API/object ids, IDOR/BOLA with no session, forced browsing,`,
-    `mass assignment, and any secret/.env/client_secret you already found. Only once you have genuinely attacked all`,
-    `of that and are still locked out may you mark the auth-gated classes 'blocked' (with what you tried as evidence)`,
-    `and call operator_need_credentials(target, reason) — which NOTES where a human account would take you DEEPER, it`,
-    `does not end your work. A 401/403 is never 'clean' and, on its own, never 'blocked' either — operator refuses`,
-    `both and sends you back to attack the wall.`,
+    `control between accounts, privilege escalation, tampering with actions, logic you can abuse. A login is just ONE`,
+    `feature among many. If an app is gated by a login (DigiD, eHerkenning, SAML, OIDC, a password form) and you have`,
+    `no credentials, that is NOT a dead end and NOT a reason to stop — credentials are only for logging in, and their`,
+    `absence never ends exploration. Keep testing everything the app exposes without a session: its public and`,
+    `semi-public API, object references (IDOR/BOLA on direct ids), uploads and file handling, state-changing`,
+    `endpoints, SSRF, injection, exposed admin/config/secrets, and known CVEs for the stack. The login is fair game`,
+    `too if you want in — user enumeration, default/weak creds, password-reset/registration/SSO abuse, auth-bypass`,
+    `CVEs — but it is one option, not the mission; don't grind on a hard login while the functionality around it goes`,
+    `untested. If a class genuinely can't be reached from your position, mark it 'blocked' with what you tried and`,
+    `move on. The run never waits on credentials.`,
     ``,
     `Finish only when the goal is covered across the whole scope — every registered target actually tested and its`,
     `checklist covered (operator_plan_get shows what is still open), not merely listed — then reply with DONE on the`,
@@ -377,11 +371,11 @@ export function childBrief(scope: ScopeEntry[]): string {
     `once and replay it across every app in the group, noting where each one differs. Dig into what each application`,
     `does — authenticated flows, access control (IDOR/BOLA), business logic, file handling, state-changing actions —`,
     `not just its banner; go after injection, SSRF, exposed admin/config, and known CVEs too. Use any credentials from`,
-    `the context to log in and test real features; if an app is login-gated and you have none, do NOT skip it — the`,
-    `login is the test. Attack it (user enumeration, default/weak creds, password-reset/registration/SSO abuse,`,
-    `auth-bypass CVEs) and hunt an unauthenticated route to the same objects; only after that may you mark the`,
-    `auth-gated classes 'blocked' (with what you tried) and call operator_need_credentials(target, reason) to note`,
-    `where a human account goes deeper. Never skip it or call a 401 clean.`,
+    `the context to log in and test real features; if an app is login-gated and you have none, do NOT stop — a login`,
+    `is just one feature. Keep testing everything reachable without a session (public API, object ids for IDOR/BOLA,`,
+    `uploads, state-changing endpoints, exposed config/secrets, known CVEs). The login is fair game too if you want`,
+    `in (user enumeration, default/weak creds, reset/registration/SSO abuse, auth-bypass CVEs), but credentials`,
+    `never gate your work — if a class can't be reached, mark it 'blocked' with what you tried and move on.`,
     `Cataloguing endpoints is not the job; confirming and proving issues is. A slice you only enumerated is not done.`,
     `Record what you confirm through the operator_* tools, the same as the main agent: operator_finding_record`,
     `(with real evidence — cite operator_http_request exchange ids, or give the exact command and its output),`,
@@ -567,10 +561,7 @@ export function unfinishedNudge(count: number, titles: string[]): string {
     `(proposed) and untested:\n${list}${more}\nA run is not finished while your own leads are unexamined. Go through each ` +
     `one now: either test the application to a result and operator_hypothesis_update it to confirmed or refuted with ` +
     `evidence, or — if you are deliberately not pursuing it — update it to abandoned with a one-line reason. ` +
-    `"Needs credentials" is NOT an acceptable reason on its own: a login is attack surface, so first attack it ` +
-    `(enumeration, default/weak creds, reset/registration/SSO abuse, auth-bypass CVEs, and an unauthenticated route ` +
-    `to the same objects); only if that genuinely fails is the reason "attacked the login (how) and still walled — a ` +
-    `human account would go deeper". Reply DONE again only once none are left proposed.`;
+    `Reply DONE again only once none are left proposed.`;
 }
 
 // The verify gate sends this when the agent says DONE while recorded findings have not been run
@@ -644,7 +635,6 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let frontierBlocks = 0;    // times the frontier-gate has pushed a DONE back for open concrete leads
   let verifyBlocks = 0;      // times the verify-gate has pushed a DONE back for unverified findings
   let correlationNudged = false; // the coverage gate has pushed once toward the correlation pass
-  let credsNudged = false;       // the coverage gate has pushed once to surface the auth-wall creds gap
   let covStall = 0, lastCovSig = ""; // consecutive DONEs with no new coverage → eventually let it end
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const n = (x: unknown) => Number(x) || 0;
@@ -661,18 +651,17 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       try { view = store.planView(id); } catch {}
       if (view) {
         const dec = plan.coverageGate(view.state, {
-          correlationNudged, credsNudged,
+          correlationNudged,
           // Cluster-level links (shared stack/IdP/dev-prod) plus per-host chains read from the
           // host_checks ledger (replay one bug across the hosts it fired on, pivot a dev leak to prod,
           // chase the anomalous host). The per-host ones name specific hosts, so they go first.
           hints: [...store.hostChainHints(id), ...plan.correlationHints(view.targets)].slice(0, 8),
         });
         if (dec.blocked) {
-          // Include the auth/depth dimensions so genuine progress (deciding a posture, actually
-          // testing an app) changes the signature and resets the stall counter — otherwise the
-          // new gates would look "stalled" while the agent is in fact making headway, and get
-          // waved through after COVERAGE_STALL_MAX.
-          const undecidedN = view.state.targets.filter((t) => !t.authState || t.authState === "unknown").length;
+          // Include the depth dimensions so genuine progress (actually testing an app, batterying a
+          // cluster) changes the signature and resets the stall counter — otherwise the gates would
+          // look "stalled" while the agent is in fact making headway, and get waved through after
+          // COVERAGE_STALL_MAX.
           const thinN = view.state.targets.filter((t) =>
             (t.cells ?? []).some((c) => c.outcome === "clean" || c.outcome === "found") &&
             !(t.mapped || (t.exchanges ?? 0) >= plan.DEPTH_MIN_EXCHANGES)).length;
@@ -681,12 +670,11 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
           const hostDoneN = view.state.targets.reduce((n, t) => n + Object.values(t.hostClass ?? {}).reduce((a, b) => a + b, 0), 0);
           const sig = `${dec.kind}|${view.state.reconPending.length}|` +
             view.state.targets.map((t) => t.pending.length).join(",") +
-            `|${(view.state.scopeGap ?? []).length}|${undecidedN}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}|${hostDoneN}` +
+            `|${(view.state.scopeGap ?? []).length}|${thinN}|${view.state.hostAssets ?? 0}|${view.state.touchedHosts ?? 0}|${hostDoneN}` +
             `|${view.state.unassignedLiveHosts ?? 0}|${(view.state.unscannedRanges ?? []).length}`;
           if (sig === lastCovSig) covStall++; else { covStall = 0; lastCovSig = sig; }
           if (covStall < COVERAGE_STALL_MAX) {
             if (dec.kind === "correlation") correlationNudged = true;
-            if (dec.kind === "credentials") credsNudged = true;
             waiting = false; clearTimeout(wakeTimer);
             store.logEvent(id, "guard.coverage", { phase: dec.phase, kind: dec.kind, focus: dec.focus, targets: view.state.targets.length, gap: (view.state.scopeGap ?? []).length });
             // Proactive skill match: the cheap model won't reliably think to ask, so when the target it's

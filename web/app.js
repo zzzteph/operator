@@ -1520,7 +1520,6 @@ function describe(e) {
   if (t === "recon.sweep") return [p.hits ? "finding" : "tool", `Swept <b>${num(p.checked || 0)}</b> host(s) · <b>${num(p.live || 0)}</b> live${p.path ? ` · <span class="mono">${esc(short(p.path, 60))}</span>` : ""}${p.hits ? ` · <b>${num(p.hits)}</b> matched` : ""}`];
   if (t === "recon.battery") return [p.hits ? "finding" : "tool", `Battery <b>${esc(p.class || "")}</b> across <b>${num(p.checked || 0)}</b> host(s) · <b>${num(p.live || 0)}</b> live${p.hits ? ` · <b>${num(p.hits)}</b> matched` : ""}${p.anomalies ? ` · <b>${num(p.anomalies)}</b> differ` : ""}`];
   if (t === "target.hosts") return ["tool", `Attached <b>${num(p.added || 0)}</b> host(s) to a target · <b>${num(p.total || 0)}</b> total`];
-  if (t === "creds.needed") return ["warn", `<b>Needs credentials</b> · ${esc(short(p.name || p.target || "", 80))}${p.reason ? ` <span class="muted">— ${esc(short(p.reason, 160))}</span>` : ""}`];
   if (t === "note") return ["", `Note: ${esc(short(p.text || "", 200))}`];
   if (t === "scope.edit") return ["", "Scope edited"];
   if (t === "demo.seed") return ["", `Demo data loaded (${num(p.n)} endpoints)`];
@@ -1543,8 +1542,6 @@ function describe(e) {
   if (t === "guard.recon") return ["warn", `<b>${num(p.newAssets)} endpoints catalogued, nothing confirmed</b> — told the agent to stop enumerating and exploit a concrete app`];
   if (t === "guard.unfinished") return ["warn", `<b>Said DONE with ${num(p.proposed)} ${p.proposed === 1 ? "lead" : "leads"} still untested</b> — sent it back to test or abandon each before finishing`];
   if (t === "guard.coverage" && p.kind === "scope") return ["warn", `<b>Said DONE but ${num(p.gap || 0)} in-scope ${p.gap === 1 ? "domain has" : "domains have"} no target</b> — sent it back to cover the rest of the scope`];
-  if (t === "guard.coverage" && p.kind === "credentials") return ["warn", `<b>Said DONE with apps only tested unauthenticated</b> — sent it back to exhaust the pre-auth surface and record what credentials it needs`];
-  if (t === "guard.coverage" && p.kind === "auth") return ["warn", `<b>Said DONE with apps whose auth posture is undecided</b> — sent it back to decide each (unauthenticated / credentialed / auth_wall) before finishing`];
   if (t === "guard.coverage" && p.kind === "depth") return ["warn", `<b>Said DONE with apps marked covered but barely tested</b> — sent it back to open each in a browser and exercise its real features, not just the front door`];
   if (t === "guard.coverage" && p.kind === "recon_ingest") return ["warn", `<b>Recon found far more hosts than it recorded</b> — sent it back to put every live/resolved host into the asset graph before moving on`];
   if (t === "guard.coverage" && p.kind === "sweep") return ["warn", `<b>Said DONE having touched only a fraction of the live hosts</b> — sent it back to sweep every live host in each cluster, not test one and assert the rest`];
@@ -2004,22 +2001,13 @@ async function renderPlan(b) {
     : (fcounts.done ? `
     <section class="card"><div class="card-head"><h2 class="card-title">Frontier</h2><span class="n">${num(fcounts.done)} done</span></div>
       <div class="card-body"><p class="help">Frontier clear — every derived intent has been worked. Mapping more of the apps (<span class="mono">operator_browser_map</span> / <span class="mono">operator_app_map</span>) surfaces new ones.</p></div></section>` : "");
-  const credsGap = v.credsGap || [];
-  const credsPanel = credsGap.length ? `
-    <section class="card creds-card"><div class="card-head"><h2 class="card-title">Credentials needed</h2>
-      <span class="n">${credsGap.length}</span></div>
-      <div class="card-body">
-        <p class="help">These apps are behind a login the agent couldn't get past, so their real attack surface — access control, IDOR/BOLA, business logic — was <b>not tested</b>. Provision a test account (two, for BOLA) and add it to the session's context, then re-run to go deeper.</p>
-        <div class="creds-list">${credsGap.map((name) => `<span class="creds-app">${esc(name)}</span>`).join("")}</div>
-      </div></section>` : "";
   b.innerHTML = `
     <section class="card"><div class="card-body">
       ${phaseStrip}
       ${breadth}
-      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes or an in-scope domain has no target; a class that doesn't apply is marked <b>n/a</b> with a reason. A login the agent can't get past is marked <b>needs creds</b>, not clean.</p>
+      <p class="help mt-2">The checklist is a floor, not a script — the minimum the agent must examine and prove it examined. The run won't finish while a target has uncovered classes or an in-scope domain has no target; a class that doesn't apply is marked <b>n/a</b> with a reason. A login the agent can't get past is just one class marked <b>blocked</b> — it keeps testing everything else the app exposes.</p>
     </div></section>
     ${frontierPanel}
-    ${credsPanel}
     <section class="card"><div class="card-head"><h2 class="card-title">Recon checklist</h2>
       <span class="n">${v.recon.covered.length}/${PLAN_RECON.length}</span></div>
       <div class="card-body">${classChips(PLAN_RECON, v.recon.cells)}</div></section>

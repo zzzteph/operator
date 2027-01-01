@@ -9,7 +9,7 @@ import * as log from "./log.ts";
 import { join } from "node:path";
 import { parseScopeEntry, ipInCidr, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
-import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, credsGapOf, baseDomain, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
+import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, baseDomain, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
 import { deriveIntents, rank as rankIntents } from "./frontier.ts";
 import { hostChainHints as computeChainHints, type ChainCluster } from "./chain.ts";
 import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
@@ -999,7 +999,7 @@ export function setTargetHosts(sessionId: string, id: string, hosts: string[], m
   d.query(`UPDATE targets SET hosts_json=?, updated_at=? WHERE session_id=? AND id=?`).run(JSON.stringify(out), now(), sessionId, id);
   return out.length;
 }
-/** Set just the auth posture (e.g. operator_need_credentials marking an app auth-walled). */
+/** Set just the auth posture label (informational; set by operator_target_add / operator_app_map). */
 export function setTargetAuthState(sessionId: string, id: string, authState: string): boolean {
   if (!AUTH_STATES.includes(authState as AuthState)) return false;
   const r = open().query(`UPDATE targets SET auth_state=?, updated_at=? WHERE session_id=? AND id=?`).run(authState, now(), sessionId, id);
@@ -1267,7 +1267,6 @@ export function planView(sessionId: string) {
   try { scope = JSON.parse(getSession(sessionId)?.scope_json || "[]"); } catch { /* keep [] */ }
   const scopeDomains = scopeDomainsOf(scope);
   const scopeGap = scopeGapOf(scopeDomains, targets);
-  const credsGap = credsGapOf(targets.map((t) => ({ name: t.name, authState: t.authState, cells: t.cells })));
   // Deterministic recon-complete signals (plan.ts recon_complete gate). (1) Every live host — one recon
   // proved reachable — must belong to some application: count the live host assets that are in no
   // target's membership. (2) Every declared IP RANGE is finite, so it must be scanned: a CIDR with no
@@ -1288,7 +1287,7 @@ export function planView(sessionId: string) {
       cells: t.cells.map((c) => ({ class: c.class, outcome: c.outcome })),
       liveHosts: t.liveHosts, hostClass: t.hostClass, anomalies: t.anomalies,
     })),
-    scopeGap, credsGap,
+    scopeGap,
     claimedHosts: maxClaimedHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),
     hostAssets: countHostAssets(sessionId),
     claimedLiveHosts: maxClaimedLiveHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),
@@ -1298,7 +1297,7 @@ export function planView(sessionId: string) {
   return {
     phase: derivePhase(state),
     recon: { covered: reconCovered, pending: state.reconPending, cells: reconCells.map((c) => ({ class: c.class, outcome: c.outcome, evidence: c.evidence, note: c.note })) },
-    targets, scope: { domains: scopeDomains, gap: scopeGap }, credsGap, state,
+    targets, scope: { domains: scopeDomains, gap: scopeGap }, state,
   };
 }
 

@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
-  derivePhase, isDiscoveryClass, discoveryEvidenceOk, isAuthSensitiveClass, looksLikeAuthWall, blockedAttackEvidenceOk, type Phase,
+  derivePhase, isDiscoveryClass, discoveryEvidenceOk, type Phase,
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
@@ -27,7 +27,7 @@ import { ingest } from "./spec.ts";
 import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
 import { KNOWN_PATHS } from "./wordlist.ts";
 
-// How an app's auth posture reads on the board, and in the credentials-gap callout.
+// How an app's login posture reads on the board (informational only).
 const AUTH_LABEL: Record<string, string> = {
   unknown: "auth?", unauthenticated: "no-auth", credentialed: "logged-in", auth_wall: "AUTH-WALLED",
 };
@@ -577,7 +577,7 @@ function renderBoard(): string {
     });
     if (open.length > 30) openLines.push(`  …and ${open.length - 30} more targets with open checks`);
     const doneLines = done.slice(0, 40).map((t) =>
-      `  ✓ ${t.name} (${t.id}) <${AUTH_LABEL[t.authState ?? "unknown"] ?? "auth?"}>${t.blocked?.length ? ` [~${t.blocked.length} need creds]` : ""} [${APP_CLASSES.length}/${APP_CLASSES.length}]${t.note ? ` — ${clip(t.note.replace(/\n/g, " / "), 120)}` : ""}`);
+      `  ✓ ${t.name} (${t.id}) <${AUTH_LABEL[t.authState ?? "unknown"] ?? "auth?"}>${t.blocked?.length ? ` [${t.blocked.length} blocked]` : ""} [${APP_CLASSES.length}/${APP_CLASSES.length}]${t.note ? ` — ${clip(t.note.replace(/\n/g, " / "), 120)}` : ""}`);
     if (done.length > 40) doneLines.push(`  …and ${done.length - 40} more fully-covered targets`);
     tgts = [...openLines, ...doneLines].join("\n") || "  (none)";
   }
@@ -587,16 +587,10 @@ function renderBoard(): string {
     ? `SCOPE BREADTH: ${domains.length - gap.length}/${domains.length} in-scope domains have a target` +
       (gap.length ? ` — untouched: ${gap.slice(0, 10).join(", ")}${gap.length > 10 ? `, +${gap.length - 10} more` : ""}` : " — all reached")
     : "";
-  const credsGap = v.credsGap ?? [];
-  const credsLine = credsGap.length
-    ? `CREDENTIALS NEEDED: ${credsGap.length} app(s) are behind a login you never got past (${credsGap.slice(0, 8).join(", ")}${credsGap.length > 8 ? `, +${credsGap.length - 8}` : ""}). ` +
-      `Their real surface is UNTESTED. Exhaust the pre-auth surface, then operator_need_credentials(target, reason).`
-    : "";
   return [
     `PHASE: ${phase}  (open targets: ${open.length}, covered: ${done.length})`,
     PHASE_BLURB[phase],
     ...(scopeLine ? [scopeLine] : []),
-    ...(credsLine ? [credsLine] : []),
     ``,
     `RECON CHECKLIST (target "${RECON_TARGET}") — [x] done, [ ] pending:`,
     rc,
@@ -791,30 +785,9 @@ server.registerTool("browser_map", {
     apiLines ? `API calls the app fires (test these with operator_http_request):\n${apiLines}` : "No XHR/fetch seen — crawl more pages or trigger the app's actions.",
     objs ? `Object ids for IDOR/BOLA: ${objs}` : "",
     res.forms?.length ? `${res.forms.length} form(s) found — test their inputs.` : "",
-    `Now record what this app DOES with operator_app_map (features, roles) and test the endpoints above.${a.loginForm ? " If you lack credentials for the login, work the login/SSO/registration/password-reset surface, then operator_need_credentials." : ""}`,
+    `Now record what this app DOES with operator_app_map (features, roles) and test the endpoints above.${a.loginForm ? " A login is just one feature — if you can't get in, test everything else the app exposes (public API, objects, uploads, workflows)." : ""}`,
   ].filter(Boolean);
   return ok(lines.join("\n"));
-});
-
-server.registerTool("need_credentials", {
-  title: "Flag an app as needing credentials",
-  description: "Call this when an application's real functionality is behind a login you have no credentials for, " +
-    "AFTER you have exhausted the unauthenticated surface (registration, password-reset, invite and OAuth/SSO flows, " +
-    "source maps, API docs/introspection, any object reachable without a session). It marks the app auth-walled and " +
-    "surfaces to the operator exactly what to provision — far more useful than silently marking the auth-gated classes " +
-    "clean. A 401/403 is \"I couldn't get in\", not \"no bug\": record it here, not as a clean coverage cell.",
-  inputSchema: {
-    target: z.string().describe("The target id that needs credentials"),
-    reason: z.string().describe("What's behind the wall and what creds/roles would unlock it, e.g. \"deals + provisioning are member-only; need a partner account, ideally two for BOLA\""),
-  },
-}, async ({ target, reason }) => {
-  const t = store.getTarget(SESSION!, target);
-  if (!t) return refuse(`unknown target "${target}". Register it with operator_target_add first.`);
-  store.setTargetAuthState(SESSION!, target, "auth_wall");
-  if (reason?.trim()) store.appendTargetNote(SESSION!, target, `[needs-credentials] ${reason.trim()}`);
-  store.logEvent(SESSION!, "creds.needed", { target, name: t.name, reason: (reason ?? "").slice(0, 300) }, "need_credentials");
-  return ok(`recorded — "${t.name}" is flagged AUTH-WALLED and surfaced to the operator as needing credentials. ` +
-    `You can still record its auth-gated classes as 'blocked' (with the wall as evidence). Keep testing anything reachable without a session.`);
 });
 
 server.registerTool("skill", {
@@ -852,14 +825,15 @@ server.registerTool("coverage_record", {
   description: "Record that you examined one risk class on a target — INCLUDING when you found nothing, so an " +
     "absent finding is never read as untested. outcome: 'clean' (tested, no issue — give evidence: an " +
     "operator_http_request exchange id or the command you ran), 'found' (issue — record the finding too and " +
-    "reference it), 'blocked' (the class is behind a login you have no credentials for — a 401/403 wall is NOT " +
-    "clean; it means untested), or 'na' (not applicable — say why in note). Use target \"" + RECON_TARGET + "\" with " +
-    "a recon class during recon, or a target id with an app class during testing.",
+    "reference it), 'blocked' (you actually attacked it and genuinely could not get through from here — a WAF, a " +
+    "role you lack, a login with no way past — with evidence of what you tried), or 'na' (not applicable — say why " +
+    "in note). A login is just one feature: if you can't get in, keep testing everything else the app exposes. Use " +
+    "target \"" + RECON_TARGET + "\" with a recon class during recon, or a target id with an app class during testing.",
   inputSchema: {
     target: z.string().describe(`A target id, or "${RECON_TARGET}" for the global recon checklist`),
     class: z.string().describe(`Recon: ${RECON_KEYS.join("|")}. App: ${APP_KEYS.join("|")}`),
     outcome: z.enum(["clean", "found", "blocked", "na"]),
-    evidence: z.string().optional().describe("For clean/found/blocked: an exchange id, finding id, or the exact command+result (for blocked, the wall you hit)"),
+    evidence: z.string().optional().describe("For clean/found/blocked: an exchange id, finding id, or the exact command+result (for blocked, what you tried and why it didn't get through)"),
     note: z.string().optional().describe("For na: why it doesn't apply. Otherwise a short line of what you learned (kept for correlation)"),
   },
 }, async ({ target, class: cls, outcome, evidence, note }) => {
@@ -870,22 +844,13 @@ server.registerTool("coverage_record", {
   if (!allowed.includes(cls))
     return refuse(`"${cls}" is not a ${recon ? "recon" : "per-app"} class. Use one of: ${allowed.join(", ")}.`);
   if (outcome === "blocked" && recon)
-    return refuse(`'blocked' is for an app class behind a login, not for recon. Use 'clean' or 'na' on recon classes.`);
+    return refuse(`'blocked' is for an app class you couldn't get through, not for recon. Use 'clean' or 'na' on recon classes.`);
   if ((outcome === "clean" || outcome === "blocked") && !evidence?.trim())
-    return refuse(`a ${outcome} result needs evidence — cite the operator_http_request exchange id (or exact command and output)${outcome === "blocked" ? " showing the auth wall (the 401/403)" : ` that shows you actually tested ${cls}`}. Otherwise record it as 'na' with a reason.`);
-  // Auth-wall guard: a bare 401/403 on an auth-sensitive class is NOT clean — you couldn't get in to test it.
-  // It is also not 'blocked' yet: a login is attack surface, so you must attack it before you may leave it.
-  if (outcome === "clean" && !recon && isAuthSensitiveClass(cls) && looksLikeAuthWall(evidence))
-    return refuse(`that evidence is an authentication wall (a 401/403 / "requires login"), which does NOT prove ${cls} is clean — you never got in to test it. The wall is not a stop: ATTACK it (username enumeration, default/weak creds, password-reset / registration / SSO abuse, auth-bypass CVEs) and hunt an unauthenticated route to the same objects. If you get in, test the object/role and mark 'clean' with evidence of a test WITH access (e.g. "as user A, requested user B's 40 object ids, none returned"). Only if you genuinely attacked it and still cannot get in, record 'blocked' with what you tried. Never mark it clean on a 401/403.`);
+    return refuse(`a ${outcome} result needs evidence — cite the operator_http_request exchange id (or exact command and output)${outcome === "blocked" ? ` showing what you tried against ${cls} and why it didn't get through` : ` that shows you actually tested ${cls}`}. Otherwise record it as 'na' with a reason.`);
   if (outcome === "clean" && isDiscoveryClass(cls) && !discoveryEvidenceOk(evidence))
     return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 5000 paths from a wordlist, 3 found" or "subfinder: 300 subdomains, 40 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
-  // Credentials never stop exploration: a login wall is attack surface, not a skip. 'blocked' on an
-  // auth-sensitive class is earned only after you ATTACKED the wall and still couldn't get in.
-  if (outcome === "blocked" && isAuthSensitiveClass(cls) && !blockedAttackEvidenceOk(evidence))
-    return refuse(`a login existing is NOT a reason to skip ${cls} — the wall IS the test, and missing credentials never means stop. Before you can record 'blocked', attack it and put what you tried in evidence: username enumeration, default/weak creds and password spraying, password-reset / registration / invite abuse, OAuth/SSO redirect_uri / RelayState / JWT (alg:none) confusion, known auth-bypass CVEs for this stack — AND hunt an unauthenticated route to the same objects (direct API / object ids, IDOR/BOLA without a session, forced browsing, mass assignment, a leaked secret / .env / client_secret you already saw). If you genuinely exhausted all of that and still can't get in, record 'blocked' with that evidence (then operator_need_credentials notes where a human account goes DEEPER). Otherwise leave it pending and keep testing — do NOT mark it blocked.`);
   if (outcome === "na" && !note?.trim())
     return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
-  if (outcome === "blocked") store.setTargetAuthState(SESSION!, target, "auth_wall");
   store.recordCoverage(SESSION!, { targetId: target, cls, outcome, evidence, note });
   if (!recon && note?.trim()) store.appendTargetNote(SESSION!, target, `[${cls}] ${note.trim()}`);
   store.logEvent(SESSION!, "coverage.record", { target, class: cls, outcome }, "coverage_record");
@@ -893,8 +858,7 @@ server.registerTool("coverage_record", {
   const v = store.planView(SESSION!);
   const left = recon ? v.recon.pending : (v.targets.find((t) => t.id === target)?.pending ?? []);
   const where = recon ? "recon" : `"${v.targets.find((t) => t.id === target)?.name ?? target}"`;
-  const blockedHint = outcome === "blocked" ? ` Marked needs-credentials — call operator_need_credentials(${target}, …) so the operator can provision access.` : "";
-  return ok((left.length ? `recorded. Still uncovered on ${where}: ${left.join(", ")}.` : `recorded — ${where} is fully covered.`) + blockedHint);
+  return ok(left.length ? `recorded. Still uncovered on ${where}: ${left.join(", ")}.` : `recorded — ${where} is fully covered.`);
 });
 
 server.registerTool("next", {

@@ -33,7 +33,7 @@ ok("dig into what the app does", b.includes("Dig into what the application does"
 ok("names auth-gate mechanisms incl DigiD/SAML", b.includes("DigiD") && b.includes("SAML"));
 ok("uses credentials from context to log in", b.includes("log in") && b.includes("real features"));
 
-// application model: map the app, 401 != clean, blocked + need_credentials
+// application model: map the app; a login is one feature, never a gate
 ok("tells the agent to explore web apps in a real browser", b.includes("operator_browser_map"));
 ok("browser-first, always for a single-page app", /single-page app/i.test(b) && /JS shell/i.test(b));
 ok("tells the agent to map the application", b.includes("operator_app_map"));
@@ -43,12 +43,11 @@ ok("crawls each live app with katana", /katana/i.test(b) && /crawl/i.test(b));
 ok("content-brutes with ffuf + the paths wordlist", /ffuf/i.test(b) && /paths\.txt/.test(b));
 ok("runs nuclei exposure templates per app", /nuclei/i.test(b) && /tags exposure/i.test(b));
 ok("no one giant nuclei blast as coverage", /giant blast/i.test(b) && /per app or per cluster/i.test(b));
-ok("a 401/403 is neither clean nor (alone) blocked", /401\/403 is never 'clean'/.test(b) && b.includes("blocked"));
-ok("a login wall is attack surface, not a stop", /login IS the attack surface/.test(b) || /login is the test/i.test(b));
-ok("names concrete auth attacks before blocked", /password spray/i.test(b) && /auth-bypass CVEs/i.test(b) && /unauthenticated route/i.test(b));
-ok("missing credentials never stops the run", /no credentials never/i.test(b) || /never lets you\s+skip/i.test(b) || /never a reason to stop/i.test(b));
-ok("demands credentials via the tool", b.includes("operator_need_credentials"));
-ok("auth-sensitive clean on a 401 is refused", /operator refuses/i.test(b) || /operator will refuse/i.test(b));
+ok("a login is just one feature, never a stop", /login is just ONE feature/i.test(b));
+ok("missing credentials never ends exploration", /absence never ends exploration/i.test(b) || /never waits on credentials/i.test(b));
+ok("keep testing everything the app exposes without a session", /keep testing everything the app exposes/i.test(b));
+ok("'blocked' means attacked and couldn't get through (not a skip)", /could not get through/i.test(b) && /it is not a skip/i.test(b));
+ok("the credentials guardrail is gone — no operator_need_credentials", !b.includes("operator_need_credentials"));
 
 // keep tool output lean (context frugality)
 ok("tells the agent to keep tool output small", b.includes("Keep tool output small") && /head\/grep\/jq/.test(b));

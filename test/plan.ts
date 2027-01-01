@@ -5,7 +5,7 @@ import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
-  isAuthSensitiveClass, looksLikeAuthWall, blockedAttackEvidenceOk, credsGapOf, DEPTH_MIN_EXCHANGES,
+  DEPTH_MIN_EXCHANGES,
   hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, RECON_COMPLETE_MIN, type PlanState, type TargetCoverage,
 } from "../src/plan";
 import { cidrSize, ipInCidr } from "../src/scope";
@@ -147,47 +147,24 @@ const before = store.coverageCells(sid).length;
 store.recordCoverage(sid, { targetId: tid, cls: "injection", outcome: "clean", evidence: "re-tested" });
 ok("store: re-recording a class upserts (no duplicate)", store.coverageCells(sid).length === before);
 
-// ---- application model: auth state, functionality map, blocked outcome, creds gate ----
-ok("auth-sensitive classes are the login-gated ones", isAuthSensitiveClass("access_control") && isAuthSensitiveClass("authn_authz") && isAuthSensitiveClass("business_logic") && !isAuthSensitiveClass("misconfig"));
-ok("auth-wall evidence: 401 is a wall", looksLikeAuthWall("all endpoints return 401 before resolver"));
-ok("auth-wall evidence: 403 forbidden is a wall", looksLikeAuthWall("403 Forbidden without a session"));
-ok("auth-wall evidence: 'requires login' is a wall", looksLikeAuthWall("the deals API requires login"));
-ok("auth-wall evidence: a real test is not a wall", !looksLikeAuthWall("fuzzed 40 ids as user A, none leaked user B's data"));
-ok("auth-wall evidence: a 200 result is not a wall", !looksLikeAuthWall("got HTTP 200, reflected param, no XSS"));
-
-// blockedAttackEvidenceOk: 'blocked' on an auth-sensitive class is earned only after attacking the wall.
-// A login merely existing is not an attack → stays untested (false); naming a concrete attempt → true.
-ok("blocked-attack: a bare login wall is NOT enough", !blockedAttackEvidenceOk("TYPO3 backend login form, requires credentials"));
-ok("blocked-attack: a 401 alone is NOT enough", !blockedAttackEvidenceOk("wp-admin returns 401, no credentials"));
-ok("blocked-attack: empty/short is rejected", !blockedAttackEvidenceOk("") && !blockedAttackEvidenceOk(undefined) && !blockedAttackEvidenceOk("403"));
-ok("blocked-attack: default-cred spray attempt passes", blockedAttackEvidenceOk("tried admin:admin and 20 default creds, all 401"));
-ok("blocked-attack: user enumeration + spray passes", blockedAttackEvidenceOk("username enumeration via /?author=1, then password spray failed"));
-ok("blocked-attack: unauthenticated API/IDOR probe passes", blockedAttackEvidenceOk("checked /api/v3 for IDOR without a session, still 401"));
-ok("blocked-attack: SSO/JWT confusion attempt passes", blockedAttackEvidenceOk("OAuth redirect_uri swap and JWT alg:none both rejected"));
-ok("blocked-attack: leaked-secret pivot attempt passes", blockedAttackEvidenceOk("leaked client_secret from .env did not unlock the token endpoint"));
-ok("blocked-attack: an auth-bypass CVE attempt passes", blockedAttackEvidenceOk("tested CVE-2024-1234 auth bypass on /admin, patched"));
-
-// credsGapOf: an app is a creds gap when auth-walled, or an auth-sensitive class is blocked
-ok("credsGap: auth_wall app is a gap", JSON.stringify(credsGapOf([{ name: "portal", authState: "auth_wall" }])) === JSON.stringify(["portal"]));
-ok("credsGap: blocked auth-sensitive cell is a gap", JSON.stringify(credsGapOf([{ name: "api", cells: [{ class: "access_control", outcome: "blocked" }] }])) === JSON.stringify(["api"]));
-ok("credsGap: blocked on a non-sensitive class is NOT a gap", credsGapOf([{ name: "x", cells: [{ class: "misconfig", outcome: "blocked" }] }]).length === 0);
-ok("credsGap: credentialed/clean app is not a gap", credsGapOf([{ name: "ok", authState: "credentialed", cells: [{ class: "access_control", outcome: "clean" }] }]).length === 0);
-
-// the credentials gate fires once, before correlation, then yields
-const gCreds = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["portal", "api"],
-  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] });
-ok("gate(credentials): blocked with kind credentials", gCreds.blocked && gCreds.kind === "credentials");
-ok("gate(credentials): names the walled apps + the tool", gCreds.message!.includes("portal") && gCreds.message!.includes("api") && gCreds.message!.includes("operator_need_credentials"));
-ok("gate(credentials): fires before correlation", !/correlation pass/i.test(gCreds.message!));
-const gCredsDone = coverageGate({ reconPending: [], scopeGap: [], credsGap: ["portal"],
-  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }, { credsNudged: true });
-ok("gate(credentials, after nudge): proceeds to correlation", gCredsDone.kind === "correlation");
-ok("gate(no creds gap): skips straight to correlation", coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated" }] }).kind === "correlation");
+// ---- no credentials guardrail: a login is one feature, never a gate ----
+// 'blocked' is a normal terminal outcome for any class (you attacked it and couldn't get through);
+// it never creates a credentials gate. An auth-walled, blocked app still flows straight to correlation.
+const gBlocked = coverageGate({ reconPending: [], scopeGap: [],
+  targets: [{ id: "t1", name: "portal", covered: APP_KEYS, pending: [],
+    authState: "auth_wall", cells: [{ class: "access_control", outcome: "blocked" }] }] });
+ok("no credentials gate: an auth-walled + blocked app goes straight to correlation", gBlocked.kind === "correlation");
+ok("no credentials gate: the message is the correlation pass, never a credentials ask", /correlation pass/i.test(gBlocked.message!) && !/sit behind a login|need(?:s|ing)? credential|operator_need_credentials|attack the wall/i.test(gBlocked.message!));
+// the auth-posture gate is gone: an app with no decided posture no longer blocks the finish.
+const gUnknownPosture = coverageGate({ reconPending: [], scopeGap: [],
+  targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [] }] }, { correlationNudged: true });
+ok("no auth-posture gate: an undecided ('unknown') posture no longer blocks the finish", !gUnknownPosture.blocked);
+ok("GateKind no longer includes auth/credentials", !/\b(auth|credentials)\b/.test(gBlocked.kind ?? ""));
 
 // ---- recon surfacing gate: recon that found many hosts must record them as assets ----
 const reconDone = () => RECON_KEYS.reduce((o, k) => { o[k] = true; return o; }, {} as Record<string, boolean>);
 const stBase = (claimedHosts: number, hostAssets: number): PlanState => ({
-  reconPending: [], scopeGap: [], credsGap: [], claimedHosts, hostAssets,
+  reconPending: [], scopeGap: [], claimedHosts, hostAssets,
   targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }] }],
 });
 void reconDone;
@@ -200,7 +177,7 @@ ok("gate(recon_ingest): fires before testing/scope/correlation", coverageGate({ 
 
 // ---- breadth-sweep gate: claimed LIVE hosts must actually be touched, not clustered-and-asserted ----
 const stSweep = (claimedLiveHosts: number, touchedHosts: number): PlanState => ({
-  reconPending: [], scopeGap: [], credsGap: [], claimedHosts: 0, hostAssets: 0, claimedLiveHosts, touchedHosts,
+  reconPending: [], scopeGap: [], claimedHosts: 0, hostAssets: 0, claimedLiveHosts, touchedHosts,
   targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }] }],
 });
 const gSweep = coverageGate(stSweep(2964, 80));
@@ -212,16 +189,12 @@ ok("gate(sweep): no claimed-live count (0) stays quiet", coverageGate(stSweep(0,
 ok("gate(sweep): fires even with pending test classes", coverageGate({ ...stSweep(500, 10), targets: [{ id: "t1", name: "p", covered: ["route_discovery"], pending: ["injection"], authState: "unauthenticated" }] }).kind === "sweep");
 ok("gate(sweep): recon_ingest takes precedence when both apply", coverageGate({ ...stSweep(400, 0), claimedHosts: 500, hostAssets: 5 }).kind === "recon_ingest");
 
-// ---- auth-posture gate: no target may finish with an undecided ("unknown") posture ----
-const gAuthUnknown = coverageGate({ reconPending: [], scopeGap: [], targets: [
-  { id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unknown", mapped: true },
-  { id: "t2", name: "api", covered: APP_KEYS, pending: [] /* authState missing */, mapped: true },
-] });
-ok("gate(auth): undecided posture blocks with kind auth", gAuthUnknown.blocked && gAuthUnknown.kind === "auth");
-ok("gate(auth): names the undecided apps", gAuthUnknown.message!.includes("shop") && gAuthUnknown.message!.includes("api"));
-ok("gate(auth): fires before scope and correlation", !/correlation pass/i.test(gAuthUnknown.message!) && !/no target yet/i.test(gAuthUnknown.message!));
-ok("gate(auth): a decided posture clears it",
-  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "credentialed", mapped: true }] }).kind === "correlation");
+// ---- no auth-posture gate: an undecided posture is fine; a decided app also flows to correlation ----
+ok("gate: an all-'unknown'-posture scope still reaches correlation",
+  coverageGate({ reconPending: [], scopeGap: [], targets: [
+    { id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unknown", mapped: true },
+    { id: "t2", name: "api", covered: APP_KEYS, pending: [], mapped: true },
+  ] }, { correlationNudged: true }).blocked === false);
 
 // ---- depth floor: a covered app that claims a result but was barely touched is sent back ----
 const gThin = coverageGate({ reconPending: [], scopeGap: [], targets: [
@@ -230,17 +203,17 @@ const gThin = coverageGate({ reconPending: [], scopeGap: [], targets: [
 ok("gate(depth): thin app blocks with kind depth", gThin.blocked && gThin.kind === "depth");
 ok("gate(depth): names the thin app and the real bar", gThin.message!.includes("shop") && /browser/i.test(gThin.message!));
 ok("gate(depth): a mapped app clears the floor",
-  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: true, cells: [{ class: "injection", outcome: "clean" }] }] }).kind === "correlation");
+  coverageGate({ reconPending: [], scopeGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: true, cells: [{ class: "injection", outcome: "clean" }] }] }).kind === "correlation");
 ok("gate(depth): enough real exchanges clears the floor",
-  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: DEPTH_MIN_EXCHANGES, mapped: false, cells: [{ class: "injection", outcome: "clean" }] }] }).kind === "correlation");
+  coverageGate({ reconPending: [], scopeGap: [], targets: [{ id: "t1", name: "shop", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: DEPTH_MIN_EXCHANGES, mapped: false, cells: [{ class: "injection", outcome: "clean" }] }] }).kind === "correlation");
 ok("gate(depth): an all-na app (claims nothing tested) is exempt, not trapped",
-  coverageGate({ reconPending: [], scopeGap: [], credsGap: [], targets: [{ id: "t1", name: "dead", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: false, cells: APP_KEYS.map((k) => ({ class: k, outcome: "na" })) }] }).kind === "correlation");
+  coverageGate({ reconPending: [], scopeGap: [], targets: [{ id: "t1", name: "dead", covered: APP_KEYS, pending: [], authState: "unauthenticated", exchanges: 0, mapped: false, cells: APP_KEYS.map((k) => ({ class: k, outcome: "na" })) }] }).kind === "correlation");
 
 // ---- per-host depth gate: every live host in a cluster owes the mechanical battery, not one rep ----
 ok("BATTERY_CLASSES are the 4 mechanical classes, all app classes", BATTERY_CLASSES.length === 4 && BATTERY_CLASSES.every((k) => APP_KEYS.includes(k)) && BATTERY_CLASSES.includes("known_cve") && !BATTERY_CLASSES.includes("access_control"));
 const full = (n: number): Record<string, number> => Object.fromEntries(BATTERY_CLASSES.map((k) => [k, n]));
 const stHostDepth = (liveHosts: number, hostClass: Record<string, number>, extra: Partial<TargetCoverage> = {}): PlanState => ({
-  reconPending: [], scopeGap: [], credsGap: [], claimedLiveHosts: 0, touchedHosts: 0,
+  reconPending: [], scopeGap: [], claimedLiveHosts: 0, touchedHosts: 0,
   targets: [{ id: "c1", name: "WP cluster", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }], liveHosts, hostClass, anomalies: 0, ...extra }],
 });
 const gHost = coverageGate(stHostDepth(46, full(1)));   // only the representative checked per class
@@ -268,7 +241,7 @@ ok("cidrSize: /24 is 256, /32 is 1, /0 is 2^32", cidrSize("10.0.0.0/24") === 256
 ok("cidrSize: rejects bad prefix and non-CIDR", cidrSize("10.0.0.0/33") === 0 && cidrSize("10.0.0.0") === 0 && cidrSize("example.com/24") === 0 && cidrSize("") === 0);
 ok("ipInCidr: in-range vs out-of-range", ipInCidr("10.0.0.7", "10.0.0.0/24") && !ipInCidr("10.0.1.7", "10.0.0.0/24"));
 const stRC = (over: Partial<PlanState> = {}): PlanState => ({
-  reconPending: [], scopeGap: [], credsGap: [], claimedHosts: 0, hostAssets: 0, claimedLiveHosts: 0, touchedHosts: 0,
+  reconPending: [], scopeGap: [], claimedHosts: 0, hostAssets: 0, claimedLiveHosts: 0, touchedHosts: 0,
   unassignedLiveHosts: 0, unscannedRanges: [],
   targets: [{ id: "t1", name: "p", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }], liveHosts: 1, hostClass: {} }],
   ...over,
@@ -297,14 +270,14 @@ ok("store: roles merged + deduped", av.roles.length === 2 && av.roles.includes("
 ok("store: auth state advanced to credentialed", av.authState === "credentialed");
 ok("store: setAppMap on an unknown target returns false", store.setAppMap(sid, "tgt_nope", { roles: ["x"] }) === false);
 
-// a blocked cell counts as covered (no trap) but raises a creds gap
+// a blocked cell counts as covered (no trap) — and raises no credentials gap (that machinery is gone)
 const wid = store.addTarget(sid, { name: "partner API", kind: "app", hosts: ["api.example.com"] });
 for (const k of APP_KEYS) store.recordCoverage(sid, { targetId: wid, cls: k, outcome: k === "access_control" ? "blocked" : "clean", evidence: "e" });
 store.setTargetAuthState(sid, wid, "auth_wall");
 v = store.planView(sid);
 const wv = v.targets.find((t) => t.id === wid)!;
 ok("store: blocked cell still counts as covered (no trap)", wv.pending.length === 0 && wv.blocked.includes("access_control"));
-ok("store: planView surfaces the creds gap", v.credsGap.includes("partner API") && v.state.credsGap!.includes("partner API"));
+ok("store: planView exposes no credsGap (removed)", (v as any).credsGap === undefined && (v.state as any).credsGap === undefined);
 
 // store round-trip: host membership + the live/touched signals the breadth-sweep gate reads
 const cid = store.addTarget(sid, { name: "WordPress sites", kind: "cluster", hosts: ["one.example.com"] });
