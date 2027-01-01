@@ -24,7 +24,7 @@ import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
 import { extractTitle, fingerprintTech, sweepHit } from "./sweep.ts";
 import { ingest, crawlToMap } from "./spec.ts";
-import { planExplore, appFingerprint, baselineOf, depthFor, exploreOutcome } from "./explore.ts";
+import { exploreTargetHosts } from "./explore-run.ts";
 import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
 import { KNOWN_PATHS } from "./wordlist.ts";
 
@@ -840,7 +840,6 @@ async function browserVisit(url: string, maxPages: number, waitMs: number): Prom
   } catch (e: any) { clearTimeout(killer); try { proc.kill(); } catch { /* gone */ } return { ok: false, err: String(e?.message ?? e) }; }
 }
 
-const EXPLORE_CAP_DEFAULT = 120, EXPLORE_CONCURRENCY = 4, EXPLORE_DEEP_PAGES = 5;
 server.registerTool("explore_hosts", {
   title: "Browser-explore every live host of a target — operator drives the fan-out",
   description: "Operator itself opens EVERY live host bound to a target in a real headless browser: a screenshot + probe of each " +
@@ -855,53 +854,20 @@ server.registerTool("explore_hosts", {
     deep_pages: z.number().min(1).max(15).optional().describe("Pages to crawl for a distinct-app representative (default 5)"),
   },
 }, async ({ target, max_hosts, deep_pages }) => {
-  if (!store.getTarget(SESSION!, target)) return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
-  const allHosts = store.targetHostList(SESSION!, target);
-  if (!allHosts.length) return refuse(`target "${target}" has no hosts attached. Attach its live hosts with operator_target_hosts (or operator_sweep, which attaches the live ones it probes) first, then explore them.`);
-  const explored = store.exploredHostSet(SESSION!, target);
-  const { toVisit, remaining } = planExplore(allHosts, explored, max_hosts ?? EXPLORE_CAP_DEFAULT);
-  if (!toVisit.length) return ok(`all ${allHosts.length} host(s) of "${target}" are already explored — nothing to do.`);
-  const scope = scopeNow();
-  const seenDeep = new Set<string>();
-  const checks: { host: string; cls: string; outcome: string; evidence?: string }[] = [];
-  let shots = 0, deep = 0, reached = 0, dead = 0, oos = 0, idx = 0;
-  const worker = async () => {
-    while (idx < toVisit.length) {
-      const host = toVisit[idx++]!;
-      const url = `https://${host}/`;
-      if (!inScope(url, scope)) { oos++; checks.push({ host, cls: "explored", outcome: "na", evidence: "out of scope" }); continue; }
-      let probe;
-      try { const x = await sendHttp({ url, method: "GET", timeoutMs: 8000 }); probe = baselineOf(x.status, x.response ?? ""); }
-      catch { probe = baselineOf(null, ""); }
-      const fp = appFingerprint(probe);
-      const depth = depthFor(fp, probe, seenDeep);
-      const res = await browserVisit(url, depth === "deep" ? (deep_pages ?? EXPLORE_DEEP_PAGES) : 1, 1500);
-      if (res?.ok) {
-        reached++;
-        for (const p of res.pages ?? []) if (p.shot) { store.attachScreenshot({ sessionId: SESSION!, path: p.shot, caption: `${p.title ?? ""} ${p.url}`.trim() }); shots++; }
-        const assets = [
-          ...(res.api ?? []).map((a: any) => ({ kind: "endpoint" as const, value: `${a.method} ${a.url}`, meta: { status: a.status } })),
-          ...(res.links ?? []).map((l: string) => ({ kind: "url" as const, value: l })),
-        ];
-        if (assets.length) store.recordAssets(SESSION!, assets);
-        if (depth === "deep") {
-          deep++;
-          const feats = crawlToMap((res.api ?? []).map((x: any) => `${x.method ?? "GET"} ${x.url}`).join("\n")).features;
-          const objs = (res.objects ?? []).map((o: any) => ({ type: o.type, id: o.id, note: "seen in a browser API call" }));
-          if (feats.length || objs.length) store.setAppMap(SESSION!, target, { features: feats, objects: objs });
-        }
-      } else if (probe.status == null) dead++;
-      checks.push({ host, cls: "explored", outcome: exploreOutcome(probe), evidence: `${probe.status ?? "no-response"} ${probe.title} [${probe.tech}] ${depth}`.replace(/\s+/g, " ").trim().slice(0, 200) });
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(EXPLORE_CONCURRENCY, toVisit.length) }, worker));
-  store.recordHostChecks(SESSION!, target, checks);
-  store.syncIntents(SESSION!);
-  store.logEvent(SESSION!, "explore.hosts", { target, visited: toVisit.length, deep, shots, dead, oos, remaining }, "explore_hosts");
-  const doneNow = store.exploredHostSet(SESSION!, target).size;
-  return ok(`explored ${toVisit.length} host(s) of "${target}" — ${reached} reachable, ${deep} distinct app(s) deep-crawled, ${shots} screenshot(s), ${dead} dead${oos ? `, ${oos} out of scope` : ""}. ` +
-    `${doneNow}/${allHosts.length} of the cluster now explored.` +
-    (remaining > 0 ? ` ${remaining} host(s) left — call operator_explore_hosts again on this target to continue.` : ` Cluster fully explored.`));
+  const r = await exploreTargetHosts(SESSION!, target, scopeNow(), {
+    probe: (url) => sendHttp({ url, method: "GET", timeoutMs: 8000 }).then((x) => ({ status: x.status, body: x.response ?? "" })),
+    visit: (url, pages) => browserVisit(url, pages, 1500),
+  }, { cap: max_hosts, deepPages: deep_pages });
+  if ("error" in r) {
+    if (r.error === "unknown target") return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+    if (r.error === "no hosts attached") return refuse(`target "${target}" has no hosts attached. Attach its live hosts with operator_target_hosts (or operator_sweep, which attaches the live ones it probes) first, then explore them.`);
+    return refuse(r.error);
+  }
+  store.logEvent(SESSION!, "explore.hosts", { target, visited: r.visited, deep: r.deep, shots: r.shots, dead: r.dead, oos: r.oos, remaining: r.remaining }, "explore_hosts");
+  if (!r.visited) return ok(`all ${r.total} host(s) of "${target}" are already explored — nothing to do.`);
+  return ok(`explored ${r.visited} host(s) of "${target}" — ${r.reached} reachable, ${r.deep} distinct app(s) deep-crawled, ${r.shots} screenshot(s), ${r.dead} dead${r.oos ? `, ${r.oos} out of scope` : ""}. ` +
+    `${r.explored}/${r.total} of the cluster now explored.` +
+    (r.remaining > 0 ? ` ${r.remaining} host(s) left — call operator_explore_hosts again on this target to continue.` : ` Cluster fully explored.`));
 });
 
 server.registerTool("skill", {

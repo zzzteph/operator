@@ -1000,6 +1000,25 @@ export function setTargetHosts(sessionId: string, id: string, hosts: string[], m
   d.query(`UPDATE targets SET hosts_json=?, updated_at=? WHERE session_id=? AND id=?`).run(JSON.stringify(out), now(), sessionId, id);
   return out.length;
 }
+export const UNCLUSTERED_TARGET = "Unclustered live hosts";
+/** Deterministically bind every live host recon found that belongs to NO target, to a single
+ *  auto-created catch-all cluster — so the breadth pass and the gates reach it without the model
+ *  clustering it by hand. Idempotent: re-running only attaches newly-orphaned hosts. Returns how many
+ *  hosts were newly attached and the catch-all target id (null when nothing was orphaned). This is the
+ *  fix for "~2,000 live hosts discovered but bound to no application, so never explored". */
+export function autoAssignLiveHosts(sessionId: string): { assigned: number; target: string | null } {
+  const targets = listTargets(sessionId);
+  const membership = new Set<string>();
+  for (const t of targets) {
+    try { const v = JSON.parse(t.hosts_json || "[]"); if (Array.isArray(v)) for (const h of v) membership.add(hostKey(h)); } catch { /* skip */ }
+  }
+  const orphans = [...new Set(liveHostAssetValues(sessionId).map(hostKey).filter(Boolean))].filter((h) => !membership.has(h));
+  if (!orphans.length) return { assigned: 0, target: null };
+  let cid = targets.find((t) => t.name === UNCLUSTERED_TARGET)?.id;
+  if (!cid) cid = addTarget(sessionId, { name: UNCLUSTERED_TARGET, kind: "cluster", note: "auto-assigned: live hosts recon proved reachable that belonged to no target — bound here so every one is explored and tested", authState: "unknown" });
+  const total = setTargetHosts(sessionId, cid, orphans, "add");
+  return { assigned: total < 0 ? 0 : orphans.length, target: cid };
+}
 /** Set just the auth posture label (informational; set by operator_target_add / operator_app_map). */
 export function setTargetAuthState(sessionId: string, id: string, authState: string): boolean {
   if (!AUTH_STATES.includes(authState as AuthState)) return false;

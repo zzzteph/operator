@@ -19,6 +19,8 @@ import { verifyProvider } from "./verify.ts";
 import { SCOPE_RULES, scopeKindLabel, type ScopeEntry } from "./scope.ts";
 import * as plan from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
+import { sendHttp } from "./http-evidence.ts";
+import { exploreTargetHosts } from "./explore-run.ts";
 
 interface Running { host: any; abort: AbortController; watchdog?: ReturnType<typeof setInterval>; dispose?: () => void; }
 const running = new Map<string, Running>();
@@ -247,6 +249,8 @@ export function briefing(s: store.SessionRow, scope: ScopeEntry[], mcpNames: str
     `     itself — a screenshot + the rendered DOM/XHR of each, and a deep crawl once per distinct app — so you SEE hundreds`,
     `     of hosts instead of hand-opening a handful. A probe is not a look; the run will not finish while a cluster's live`,
     `     hosts have never been opened in a browser. It is bounded and resumable — call it again on the target to continue.`,
+    `     operator ALSO runs this breadth itself in the background (binding any orphan live hosts to a cluster first), so it`,
+    `     progresses even between your turns — but drive it yourself too; don't wait for it.`,
     `     Recon is complete only when it is DEMONSTRABLY complete, and operator checks that deterministically, not on your`,
     `     word: every declared IP RANGE (CIDR) is finite, so it must actually be scanned — enumerate every IP (resolve +`,
     `     port/liveness), record the live ones, and note the scan on "recon" citing the range and counts ("10.0.0.0/24:`,
@@ -570,6 +574,7 @@ export const VERIFY_GATE_MAX = 2;   // times a DONE is pushed back while recorde
 export const QUIET_MIN = 15;     // minutes without any engine event → note it in the feed
 export const MAX_SUBAGENTS = 4;  // most subagents allowed to run at once — a capped swarm
 export const WAKE_GRACE_MS = 60000; // after the last background job ends, how long the engine gets to wake the agent itself
+export const AUTO_BREADTH_PER_TURN = 6; // hosts operator browser-explores ITSELF per turn-end while breadth is owed (bounded so the handler never blocks long; resumable across turns)
 // The agent's own word that it has finished (the briefing asks for DONE on the first line).
 const SAYS_DONE = /^[\s>*_#`]*DONE\b/m;
 // The finish-gate sends this when the agent says DONE while hypotheses it opened are still untested.
@@ -632,6 +637,50 @@ function callKey(tool: string, input: unknown): string {
   return tool + " " + JSON.stringify(norm(input ?? {}));
 }
 
+// ---- autonomous breadth: operator does the mechanical host-breadth ITSELF, so it never waits on the
+// model. One headless-Chromium visit via the browser runner (shorter kill than the agent tool — these
+// are bulk baseline visits, not a careful map). ----
+async function autoBrowserVisit(id: string, url: string, pages: number, killMs = 40_000): Promise<any> {
+  const outDir = join(store.workspaceDir(id), "shots");
+  try { mkdirSync(outDir, { recursive: true }); } catch { /* best effort */ }
+  const runner = join(import.meta.dir, "..", "scripts", "browser-map.cjs");
+  const proc = Bun.spawn([process.execPath, runner, JSON.stringify({ url, maxPages: pages, waitMs: 1200, outDir })], { stdout: "pipe", stderr: "pipe" });
+  const killer = setTimeout(() => { try { proc.kill(); } catch { /* gone */ } }, killMs);
+  try {
+    const text = await new Response(proc.stdout).text();
+    await proc.exited; clearTimeout(killer);
+    return JSON.parse(text.trim() || "{}");
+  } catch (e: any) { clearTimeout(killer); try { proc.kill(); } catch { /* gone */ } return { ok: false, err: String(e?.message ?? e) }; }
+}
+
+// Bind orphan live hosts, then browser-explore a bounded batch across the clusters that still owe it.
+// Bounded per call (so the turn-end handler never blocks long) and resumable; returns a short summary.
+async function autoBreadth(id: string, scope: ScopeEntry[], hostBudget: number): Promise<{ assigned: number; target: string; explored: number; deep: number; shots: number; remaining: number }> {
+  const out = { assigned: 0, target: "", explored: 0, deep: 0, shots: 0, remaining: 0 };
+  try { const a = store.autoAssignLiveHosts(id); out.assigned = a.assigned; } catch { /* best effort */ }
+  const deps = {
+    probe: (url: string) => sendHttp({ url, method: "GET", timeoutMs: 6000 }).then((x) => ({ status: x.status, body: x.response ?? "" })),
+    visit: (url: string, pages: number) => autoBrowserVisit(id, url, pages),
+  };
+  let budget = hostBudget;
+  // re-read the plan each loop so a freshly-bound catch-all is included; explore the neediest first
+  for (let guard = 0; guard < 64 && budget > 0; guard++) {
+    let owed: { id: string; name: string }[] = [];
+    try {
+      owed = store.planView(id).state.targets
+        .filter((t) => (t.liveHosts ?? 0) >= plan.EXPLORE_MIN && (t.explored ?? 0) < Math.ceil((t.liveHosts ?? 0) * plan.EXPLORE_FRACTION))
+        .map((t) => ({ id: t.id, name: t.name }));
+    } catch { break; }
+    if (!owed.length) break;
+    const r = await exploreTargetHosts(id, owed[0]!.id, scope, deps, { cap: budget, concurrency: 3 });
+    if ("error" in r) break;
+    out.explored += r.visited; out.deep += r.deep; out.shots += r.shots; out.remaining += r.remaining;
+    budget -= Math.max(1, r.visited); // always make progress so a 0-visit result can't spin
+    if (r.visited === 0) break;
+  }
+  return out;
+}
+
 export function eventHandler(id: string, rootSession: string, onEnd: () => void, act?: GuardActions, opts: { wakeGraceMs?: number; maxSubagents?: number } = {}) {
   const mine = new Set<string>([rootSession]);
   const usage = new Map<string, { cost: number; tin: number; tout: number }>();
@@ -656,9 +705,10 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
   let correlationNudged = false; // the coverage gate has pushed once toward the correlation pass
   let covStall = 0, lastCovSig = ""; // consecutive DONEs with no new coverage → eventually let it end
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let breadthRunning = false; // single-flight guard for the autonomous breadth pass (it awaits a browser visit)
   const n = (x: unknown) => Number(x) || 0;
   const scopeEmpty = () => { try { return (JSON.parse(store.getSession(id)?.scope_json || "[]") as unknown[]).length === 0; } catch { return true; } };
-  const finish = () => {
+  const finish = async () => {
     if (ended) return;
     // Coverage gate (plan.ts): the finish-gate's bigger sibling. Won't let the run end while the
     // checklist has uncovered cells — instead of "500 hosts, now what?", it hands the agent the one
@@ -669,6 +719,25 @@ export function eventHandler(id: string, rootSession: string, onEnd: () => void,
       let view: ReturnType<typeof store.planView> | undefined;
       try { view = store.planView(id); } catch {}
       if (view) {
+        // AUTONOMOUS BREADTH: operator does the mechanical host-breadth ITSELF so it never waits on the
+        // cheap model choosing to. While a cluster still owes browser-exploration (or orphan live hosts
+        // are unbound), operator binds them and browser-explores a bounded batch here at turn-end —
+        // resumable, so each turn-end chips away until the explore/recon gates are satisfied. The
+        // explore gate below remains as the backstop/visibility. Single-flight; best-effort.
+        const breadthOwed = (view.state.unassignedLiveHosts ?? 0) > 0 || view.state.targets.some(
+          (t) => (t.liveHosts ?? 0) >= plan.EXPLORE_MIN && (t.explored ?? 0) < Math.ceil((t.liveHosts ?? 0) * plan.EXPLORE_FRACTION));
+        if (act?.resume && breadthOwed && !breadthRunning) {
+          breadthRunning = true; waiting = false; clearTimeout(wakeTimer);
+          const scope = (() => { try { return JSON.parse(store.getSession(id)?.scope_json || "[]") as ScopeEntry[]; } catch { return []; } })();
+          let summary: Awaited<ReturnType<typeof autoBreadth>> | undefined;
+          try { summary = await autoBreadth(id, scope, AUTO_BREADTH_PER_TURN); } catch { /* best effort */ }
+          breadthRunning = false;
+          if (ended) return;
+          if (summary && (summary.explored > 0 || summary.assigned > 0)) {
+            store.logEvent(id, "explore.auto", summary);
+            try { view = store.planView(id); } catch { /* keep the stale view */ }
+          }
+        }
         const dec = plan.coverageGate(view.state, {
           correlationNudged,
           // Cluster-level links (shared stack/IdP/dev-prod) plus per-host chains read from the
