@@ -1060,6 +1060,22 @@ export function recordHostChecks(
   tx(items);
   return n;
 }
+/** The (normalised) hosts attached to a target's membership — the units operator_explore_hosts fans
+ *  a browser visit across. [] if the target is unknown. */
+export function targetHostList(sessionId: string, targetId: string): string[] {
+  const row = open().query(`SELECT hosts_json FROM targets WHERE session_id=? AND id=?`).get(sessionId, targetId) as { hosts_json: string } | null;
+  if (!row) return [];
+  let hs: string[] = [];
+  try { const v = JSON.parse(row.hosts_json || "[]"); if (Array.isArray(v)) hs = v as string[]; } catch { /* keep [] */ }
+  return [...new Set(hs.map(hostKey).filter(Boolean))];
+}
+/** The set of a target's hosts already opened in a browser (an 'explored' host_check) — the resume
+ *  key so a re-run of operator_explore_hosts skips what it already did. */
+export function exploredHostSet(sessionId: string, targetId: string): Set<string> {
+  const rows = open().query(`SELECT DISTINCT host FROM host_checks WHERE session_id=? AND target_id=? AND class='explored'`)
+    .all(sessionId, targetId) as { host: string }[];
+  return new Set(rows.map((r) => r.host));
+}
 /** Per-target, per-class count of DISTINCT hosts the class was executed against. Aggregated in
  *  SQL (≤ targets×classes rows) so planView stays cheap even when a cluster carries 1,500 hosts. */
 export function hostCheckCounts(sessionId: string): Map<string, Map<string, number>> {
@@ -1262,6 +1278,7 @@ export function planView(sessionId: string) {
       covered, pending: pendingOf(APP_KEYS, covered),
       exchanges, mapped: features.length > 0,
       liveHosts: hosts.length, hostClass, anomalies: anomByTarget.get(t.id) ?? 0,
+      explored: perClass?.get("explored") ?? 0, // distinct hosts opened in a browser (operator_explore_hosts)
     };
   });
   let scope: { kind?: string; value: string }[] = [];
@@ -1286,7 +1303,7 @@ export function planView(sessionId: string) {
       id: t.id, name: t.name, covered: t.covered, pending: t.pending,
       authState: t.authState, exchanges: t.exchanges, mapped: t.mapped,
       cells: t.cells.map((c) => ({ class: c.class, outcome: c.outcome })),
-      liveHosts: t.liveHosts, hostClass: t.hostClass, anomalies: t.anomalies,
+      liveHosts: t.liveHosts, hostClass: t.hostClass, anomalies: t.anomalies, explored: t.explored,
     })),
     scopeGap,
     claimedHosts: maxClaimedHosts(reconCells.map((c) => ({ class: c.class, evidence: c.evidence, note: c.note }))),

@@ -6,7 +6,7 @@ import {
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
   routeDiscoveryEvidenceOk, misconfigEvidenceOk, DEPTH_MIN_EXCHANGES,
-  hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, RECON_COMPLETE_MIN, type PlanState, type TargetCoverage,
+  hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, RECON_COMPLETE_MIN, EXPLORE_MIN, EXPLORE_FRACTION, type PlanState, type TargetCoverage,
 } from "../src/plan";
 import { cidrSize, ipInCidr } from "../src/scope";
 import * as store from "../src/store";
@@ -226,7 +226,8 @@ ok("BATTERY_CLASSES are the 4 mechanical classes, all app classes", BATTERY_CLAS
 const full = (n: number): Record<string, number> => Object.fromEntries(BATTERY_CLASSES.map((k) => [k, n]));
 const stHostDepth = (liveHosts: number, hostClass: Record<string, number>, extra: Partial<TargetCoverage> = {}): PlanState => ({
   reconPending: [], scopeGap: [], claimedLiveHosts: 0, touchedHosts: 0,
-  targets: [{ id: "c1", name: "WP cluster", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }], liveHosts, hostClass, anomalies: 0, ...extra }],
+  // explored: liveHosts so the (earlier) browser-breadth gate is satisfied and host_depth is isolated
+  targets: [{ id: "c1", name: "WP cluster", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true, cells: [{ class: "injection", outcome: "clean" }], liveHosts, explored: liveHosts, hostClass, anomalies: 0, ...extra }],
 });
 const gHost = coverageGate(stHostDepth(46, full(1)));   // only the representative checked per class
 ok("gate(host_depth): a cluster checked on one rep blocks with kind host_depth", gHost.blocked && gHost.kind === "host_depth");
@@ -247,6 +248,23 @@ ok("hostDepthGaps: one gap per under-run battery class, none for deep classes", 
   return gaps.length === 3 && gaps.some((g) => g.cls === "injection" && g.done === 4 && g.total === 10) && gaps.some((g) => g.cls === "misconfig") && !gaps.some((g) => g.cls === "access_control");
 })());
 ok("hostDepthGaps: a class executed on more hosts than live is capped, not negative", hostDepthGaps({ id: "c", name: "c", covered: [], pending: [], liveHosts: 5, hostClass: full(99) }).length === 0);
+
+// ---- browser-breadth gate: every live host of a cluster must be opened in a browser ----
+const stExplore = (liveHosts: number, explored: number, extra: Partial<TargetCoverage> = {}): PlanState => ({
+  reconPending: [], scopeGap: [], claimedLiveHosts: 0, touchedHosts: 0, unassignedLiveHosts: 0, unscannedRanges: [],
+  targets: [{ id: "c1", name: "WP cluster", covered: APP_KEYS, pending: [], authState: "unauthenticated", mapped: true,
+    cells: [{ class: "injection", outcome: "clean" }], liveHosts, explored, hostClass: full(liveHosts), anomalies: 0, ...extra }],
+});
+const gExplore = coverageGate(stExplore(50, 3));
+ok("gate(explore): a cluster with unexplored live hosts blocks with kind explore", gExplore.blocked && gExplore.kind === "explore");
+ok("gate(explore): message names the cluster, a ratio and operator_explore_hosts", gExplore.message!.includes("WP cluster") && /\b3\/50\b/.test(gExplore.message!) && gExplore.message!.includes("operator_explore_hosts"));
+ok("gate(explore): all live hosts explored clears it", coverageGate(stExplore(50, 50)).kind !== "explore");
+ok("gate(explore): >= EXPLORE_FRACTION explored clears it (margin for dead hosts)", EXPLORE_FRACTION === 0.9 && coverageGate(stExplore(50, 45)).kind !== "explore");
+ok("gate(explore): a small cluster (< EXPLORE_MIN live hosts) never fires", EXPLORE_MIN === 3 && coverageGate(stExplore(EXPLORE_MIN - 1, 0)).kind !== "explore");
+ok("gate(explore): fires BEFORE testing (a pending target doesn't mask it)",
+  coverageGate(stExplore(50, 0, { covered: ["route_discovery"], pending: ["injection"] })).kind === "explore");
+ok("gate(explore): fires AFTER recon_complete (assignment comes first)",
+  coverageGate({ ...stExplore(50, 0), unassignedLiveHosts: 4 }).kind === "recon_complete");
 
 // ---- deterministic recon-complete gate: declared ranges scanned + every live host assigned ----
 ok("cidrSize: /24 is 256, /32 is 1, /0 is 2^32", cidrSize("10.0.0.0/24") === 256 && cidrSize("1.2.3.4/32") === 1 && cidrSize("0.0.0.0/0") === 2 ** 32);
@@ -300,6 +318,19 @@ ok("store: attach hosts extends membership, deduped + normalised", (() => {
 })());
 ok("store: replace mode overwrites membership", store.setTargetHosts(sid, cid, ["only.example.com"], "replace") === 1 && store.planView(sid).targets.find((t) => t.id === cid)!.hosts.length === 1);
 ok("store: attach to unknown target returns -1", store.setTargetHosts(sid, "tgt_nope", ["x.example.com"]) === -1);
+
+// browser-breadth: 'explored' host_checks feed planView.explored + the explore gate, and resume skips them
+const xid = store.addTarget(sid, { name: "Explore cluster", kind: "cluster", hosts: ["x1.example.com", "x2.example.com", "x3.example.com", "x4.example.com"] });
+ok("store: targetHostList returns the normalised membership", store.targetHostList(sid, xid).length === 4);
+ok("store: a fresh cluster has 0 explored + an empty explored set", (store.planView(sid).targets.find((t) => t.id === xid)!.explored === 0) && store.exploredHostSet(sid, xid).size === 0);
+store.recordHostChecks(sid, xid, [{ host: "x1.example.com", cls: "explored", outcome: "clean", evidence: "200 Home [WordPress] deep" }, { host: "x2.example.com", cls: "explored", outcome: "na", evidence: "no-response baseline" }]);
+ok("store: planView.explored counts distinct explored hosts", store.planView(sid).targets.find((t) => t.id === xid)!.explored === 2);
+ok("store: exploredHostSet is the resume key", (() => { const s = store.exploredHostSet(sid, xid); return s.has("x1.example.com") && s.has("x2.example.com") && !s.has("x3.example.com"); })());
+ok("store: the planView 'explored' count drives the explore gate (2/4 < 90%)", (() => {
+  const t = store.planView(sid).targets.find((x) => x.id === xid)!;
+  return coverageGate({ reconPending: [], scopeGap: [], claimedLiveHosts: 0, touchedHosts: 0, unassignedLiveHosts: 0, unscannedRanges: [],
+    targets: [{ id: t.id, name: t.name, covered: t.covered, pending: t.pending, authState: t.authState, mapped: t.mapped, cells: t.cells, liveHosts: t.liveHosts, explored: t.explored, hostClass: t.hostClass }] }).kind === "explore";
+})());
 
 ok("store: maxClaimedLiveHosts counts only 'live' numbers", store.maxClaimedLiveHosts([
   { class: "subdomains", evidence: "subfinder: 20,150 unique subdomains" },

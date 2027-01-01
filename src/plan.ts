@@ -73,6 +73,7 @@ export interface TargetCoverage {
   liveHosts?: number; // in-scope live hosts attached to this cluster (hosts_json membership)
   hostClass?: Record<string, number>; // per risk class, distinct hosts the class was executed against
   anomalies?: number; // hosts that answered differently from the cluster and still need a look
+  explored?: number;  // distinct hosts opened in a browser (screenshot + render) via operator_explore_hosts
 }
 
 // A battery class still un-executed against some of a cluster's live hosts. The host_depth gate
@@ -151,6 +152,13 @@ export const RECON_COMPLETE_MIN = 1;
 export const BATTERY_CLASSES = ["route_discovery", "injection", "misconfig", "known_cve"];
 export const DEEP_CLASSES = ["authn_authz", "access_control", "ssrf", "business_logic"];
 export const HOST_DEPTH_MIN = 3;
+// BROWSER BREADTH: every bound live host must be opened in a browser at least once (a screenshot +
+// what it renders), not merely HTTP-probed — that is the only way a text model "sees" each app.
+// operator_explore_hosts drives this deterministically (baseline every host + a deep crawl once per
+// distinct app). Gate a cluster once it carries EXPLORE_MIN live hosts; clear at EXPLORE_FRACTION of
+// them explored (a margin for genuinely dead hosts, which still record as explored/na).
+export const EXPLORE_MIN = 3;
+export const EXPLORE_FRACTION = 0.9;
 
 /** Classes in `keys` that have no recorded cell in `covered`. */
 export function pendingOf(keys: string[], covered: Iterable<string>): string[] {
@@ -279,7 +287,7 @@ export function correlationHints(targets: HintTarget[]): string[] {
   return hints.slice(0, 6);
 }
 
-export type GateKind = "recon" | "recon_ingest" | "sweep" | "recon_complete" | "testing" | "depth" | "host_depth" | "scope" | "correlation";
+export type GateKind = "recon" | "recon_ingest" | "sweep" | "recon_complete" | "explore" | "testing" | "depth" | "host_depth" | "scope" | "correlation";
 export interface GateDecision { phase: Phase; blocked: boolean; kind?: GateKind; focus?: string; message?: string; }
 
 /**
@@ -356,6 +364,23 @@ export function coverageGate(st: PlanState, opts: { correlationNudged?: boolean;
     return {
       phase, blocked: true, kind: "recon_complete",
       message: `Recon is not complete: ${unassigned} live host(s) belong to no application. A host recon proved reachable but left in no target is one you found and will never test — exactly the forgotten dev/staging box or dangling service where a finding hides. Assign every live host to a target: operator_sweep attaches the live hosts it probes automatically, or use operator_target_add / operator_target_hosts to cluster them. If a reachable host genuinely has no app worth testing, still register a target for it and note why. Every reachable host must belong to an application before the run moves on.`,
+    };
+  }
+  // BROWSER BREADTH: recording and HTTP-probing a host is not SEEING it. Every bound live host must be
+  // opened in a browser once — a screenshot + the rendered DOM/XHR — which is how a text model perceives
+  // the app. operator drives this deterministically (operator_explore_hosts fans a headless visit across
+  // a cluster's hosts), so hold the run until each cluster's live hosts are explored (a margin for dead
+  // ones, which still record as explored). This is the fix for "thousands of hosts, a handful seen".
+  const unexplored = st.targets.filter((t) => (t.liveHosts ?? 0) >= EXPLORE_MIN && (t.explored ?? 0) < Math.ceil((t.liveHosts ?? 0) * EXPLORE_FRACTION));
+  if (unexplored.length) {
+    const show = unexplored.slice(0, 6).map((t) => `${t.name} (${t.explored ?? 0}/${t.liveHosts})`).join(", ") + (unexplored.length > 6 ? `, and ${unexplored.length - 6} more` : "");
+    return {
+      phase, blocked: true, kind: "explore",
+      message: `Breadth is not done: ${unexplored.length} cluster(s) have live hosts that were never opened in a browser — ${show}. ` +
+        `HTTP-probing a host is not exploring it; a screenshot and the rendered DOM/XHR is how operator actually sees each app, ` +
+        `and it is where unlinked routes, SPAs and per-host differences show up. Run operator_explore_hosts on each: operator ` +
+        `fans a headless visit across EVERY live host itself (one screenshot + probe each) and a deep crawl once per distinct app, ` +
+        `resumable and bounded, so you are not hand-opening them one by one. Don't finish while live hosts have never been seen.`,
     };
   }
   if (phase === "testing") {

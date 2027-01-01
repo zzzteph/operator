@@ -24,6 +24,7 @@ import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
 import { extractTitle, fingerprintTech, sweepHit } from "./sweep.ts";
 import { ingest, crawlToMap } from "./spec.ts";
+import { planExplore, appFingerprint, baselineOf, depthFor, exploreOutcome } from "./explore.ts";
 import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
 import { KNOWN_PATHS } from "./wordlist.ts";
 
@@ -822,6 +823,85 @@ server.registerTool("browser_map", {
     `Now record what this app DOES with operator_app_map (features, roles) and test the endpoints above.${a.loginForm ? " A login is just one feature — if you can't get in, test everything else the app exposes (public API, objects, uploads, workflows)." : ""}`,
   ].filter(Boolean);
   return ok(lines.join("\n"));
+});
+
+// One headless-Chromium visit via the browser runner; returns the parsed runner JSON ({ok, pages, api,
+// links, objects, auth, ...}) or {ok:false, err}. Shared by operator_explore_hosts' per-host fan-out.
+async function browserVisit(url: string, maxPages: number, waitMs: number): Promise<any> {
+  const outDir = join(store.workspaceDir(SESSION!), "shots");
+  try { mkdirSync(outDir, { recursive: true }); } catch { /* best effort */ }
+  const runner = join(import.meta.dir, "..", "scripts", "browser-map.cjs");
+  const proc = Bun.spawn([process.execPath, runner, JSON.stringify({ url, maxPages, waitMs, outDir })], { stdout: "pipe", stderr: "pipe" });
+  const killer = setTimeout(() => { try { proc.kill(); } catch { /* already gone */ } }, 120_000);
+  try {
+    const text = await new Response(proc.stdout).text();
+    await proc.exited; clearTimeout(killer);
+    return JSON.parse(text.trim() || "{}");
+  } catch (e: any) { clearTimeout(killer); try { proc.kill(); } catch { /* gone */ } return { ok: false, err: String(e?.message ?? e) }; }
+}
+
+const EXPLORE_CAP_DEFAULT = 120, EXPLORE_CONCURRENCY = 4, EXPLORE_DEEP_PAGES = 5;
+server.registerTool("explore_hosts", {
+  title: "Browser-explore every live host of a target — operator drives the fan-out",
+  description: "Operator itself opens EVERY live host bound to a target in a real headless browser: a screenshot + probe of each " +
+    "(so no host is invisible) and a deep multi-page crawl once per DISTINCT app, feeding every endpoint/object it finds into your " +
+    "frontier. This is how you cover a cluster of hundreds of hosts WITHOUT hand-calling operator_browser_map per host — give the " +
+    "target id and operator fans out itself, bounded and resumable: it skips hosts already explored, so call it again to continue the " +
+    "rest. Run it on every cluster during recon. A host that is only HTTP-probed is not explored; the run will not finish while a " +
+    "cluster's live hosts have never been opened in a browser.",
+  inputSchema: {
+    target: z.string().describe("Target id (from operator_target_add) whose live hosts to browser-explore"),
+    max_hosts: z.number().min(1).max(1000).optional().describe("Hosts to visit THIS call (default 120). Call again on the same target to continue the rest."),
+    deep_pages: z.number().min(1).max(15).optional().describe("Pages to crawl for a distinct-app representative (default 5)"),
+  },
+}, async ({ target, max_hosts, deep_pages }) => {
+  if (!store.getTarget(SESSION!, target)) return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  const allHosts = store.targetHostList(SESSION!, target);
+  if (!allHosts.length) return refuse(`target "${target}" has no hosts attached. Attach its live hosts with operator_target_hosts (or operator_sweep, which attaches the live ones it probes) first, then explore them.`);
+  const explored = store.exploredHostSet(SESSION!, target);
+  const { toVisit, remaining } = planExplore(allHosts, explored, max_hosts ?? EXPLORE_CAP_DEFAULT);
+  if (!toVisit.length) return ok(`all ${allHosts.length} host(s) of "${target}" are already explored — nothing to do.`);
+  const scope = scopeNow();
+  const seenDeep = new Set<string>();
+  const checks: { host: string; cls: string; outcome: string; evidence?: string }[] = [];
+  let shots = 0, deep = 0, reached = 0, dead = 0, oos = 0, idx = 0;
+  const worker = async () => {
+    while (idx < toVisit.length) {
+      const host = toVisit[idx++]!;
+      const url = `https://${host}/`;
+      if (!inScope(url, scope)) { oos++; checks.push({ host, cls: "explored", outcome: "na", evidence: "out of scope" }); continue; }
+      let probe;
+      try { const x = await sendHttp({ url, method: "GET", timeoutMs: 8000 }); probe = baselineOf(x.status, x.response ?? ""); }
+      catch { probe = baselineOf(null, ""); }
+      const fp = appFingerprint(probe);
+      const depth = depthFor(fp, probe, seenDeep);
+      const res = await browserVisit(url, depth === "deep" ? (deep_pages ?? EXPLORE_DEEP_PAGES) : 1, 1500);
+      if (res?.ok) {
+        reached++;
+        for (const p of res.pages ?? []) if (p.shot) { store.attachScreenshot({ sessionId: SESSION!, path: p.shot, caption: `${p.title ?? ""} ${p.url}`.trim() }); shots++; }
+        const assets = [
+          ...(res.api ?? []).map((a: any) => ({ kind: "endpoint" as const, value: `${a.method} ${a.url}`, meta: { status: a.status } })),
+          ...(res.links ?? []).map((l: string) => ({ kind: "url" as const, value: l })),
+        ];
+        if (assets.length) store.recordAssets(SESSION!, assets);
+        if (depth === "deep") {
+          deep++;
+          const feats = crawlToMap((res.api ?? []).map((x: any) => `${x.method ?? "GET"} ${x.url}`).join("\n")).features;
+          const objs = (res.objects ?? []).map((o: any) => ({ type: o.type, id: o.id, note: "seen in a browser API call" }));
+          if (feats.length || objs.length) store.setAppMap(SESSION!, target, { features: feats, objects: objs });
+        }
+      } else if (probe.status == null) dead++;
+      checks.push({ host, cls: "explored", outcome: exploreOutcome(probe), evidence: `${probe.status ?? "no-response"} ${probe.title} [${probe.tech}] ${depth}`.replace(/\s+/g, " ").trim().slice(0, 200) });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(EXPLORE_CONCURRENCY, toVisit.length) }, worker));
+  store.recordHostChecks(SESSION!, target, checks);
+  store.syncIntents(SESSION!);
+  store.logEvent(SESSION!, "explore.hosts", { target, visited: toVisit.length, deep, shots, dead, oos, remaining }, "explore_hosts");
+  const doneNow = store.exploredHostSet(SESSION!, target).size;
+  return ok(`explored ${toVisit.length} host(s) of "${target}" — ${reached} reachable, ${deep} distinct app(s) deep-crawled, ${shots} screenshot(s), ${dead} dead${oos ? `, ${oos} out of scope` : ""}. ` +
+    `${doneNow}/${allHosts.length} of the cluster now explored.` +
+    (remaining > 0 ? ` ${remaining} host(s) left — call operator_explore_hosts again on this target to continue.` : ` Cluster fully explored.`));
 });
 
 server.registerTool("skill", {
