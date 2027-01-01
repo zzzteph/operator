@@ -171,3 +171,51 @@ export function ingest(kind: string, doc: unknown): SpecMap {
  *  uses this to route endpoint features to per-endpoint intent derivation. */
 export const ENDPOINT_RE = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|GRAPHQL) /;
 export const isEndpointName = (name: string): boolean => ENDPOINT_RE.test(name || "");
+
+// ---- crawl ingestion: raw crawler/brute output → endpoints ----
+// katana, gau, waybackurls, ffuf, hakrawler, a browser's XHR list — turn their output into tracked
+// endpoints so the frontier grows from the crawl itself, not only the hand-built map. Each line may
+// be a bare URL, a bare "/path", or "METHOD <url-or-/path>". Numeric / uuid / long-hex id path
+// segments collapse to {id} (so /orders/1001 and /orders/1002 become ONE /orders/{id} lead and
+// deriveObjects sees the id), query-param names become the endpoint's params, static assets are
+// dropped, and (method, path) is deduped with params merged. Pure; bounded by `cap`.
+const CRAWL_METHOD_RE = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|GRAPHQL)\s+/i;
+const CRAWL_URL_RE = /https?:\/\/[^\s"'<>)\]}]+/i;
+const STATIC_EXT_RE = /\.(?:js|mjs|cjs|css|png|jpe?g|gif|svg|ico|webp|avif|bmp|woff2?|ttf|eot|otf|map|mp4|webm|ogg|mp3|wav|zip|gz|tar|pdf|docx?|xlsx?)$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isIdSeg = (s: string): boolean => /^\d+$/.test(s) || UUID_RE.test(s) || /^[0-9a-f]{12,}$/i.test(s);
+
+export function crawlToEndpoints(text: string, cap = MAX_ENDPOINTS): SpecEndpoint[] {
+  const byKey = new Map<string, SpecEndpoint>();
+  const consider = (method: string, rawPath: string, query: string) => {
+    let path = (rawPath || "/").split("#")[0]!.split("?")[0] || "/";
+    if (!path.startsWith("/")) path = "/" + path;
+    const segs = path.split("/").filter(Boolean);
+    if (STATIC_EXT_RE.test(segs[segs.length - 1] ?? "")) return;     // skip .js/.css/images/fonts/...
+    const norm = "/" + segs.map((s) => (isIdSeg(s) ? "{id}" : s)).join("/");
+    const key = `${method} ${norm}`;
+    let params: string[] = [];
+    if (query) { try { params = [...new URLSearchParams(query).keys()]; } catch { /* bad query */ } }
+    const cur = byKey.get(key);
+    if (cur) { cur.params = dedupeStr([...cur.params, ...params]); return; }
+    if (byKey.size >= cap) return;
+    byKey.set(key, { method, path: norm, params: dedupeStr([...params, ...pathParams(norm)]) });
+  };
+  for (const raw of (text || "").split(/\r?\n/)) {
+    let line = raw.trim();
+    if (!line) continue;
+    let method = "GET";
+    const mm = line.match(CRAWL_METHOD_RE);
+    if (mm) { method = mm[1]!.toUpperCase(); line = line.slice(mm[0].length).trim(); }
+    const um = line.match(CRAWL_URL_RE);
+    if (um) { try { const u = new URL(um[0]); consider(method, u.pathname, u.search.replace(/^\?/, "")); } catch { /* not a url */ } }
+    else if (line.startsWith("/") && !/\s/.test(line)) { const [p, q = ""] = line.split("?"); consider(method, p!, q); }
+    if (byKey.size >= cap) break;
+  }
+  return [...byKey.values()];
+}
+
+/** Convenience: raw crawl output → an app-map fragment (features + IDOR objects). */
+export function crawlToMap(text: string, cap = MAX_ENDPOINTS): SpecMap {
+  return specToMap(crawlToEndpoints(text, cap));
+}

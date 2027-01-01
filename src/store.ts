@@ -11,6 +11,7 @@ import { parseScopeEntry, ipInCidr, type ScopeEntry } from "./scope.ts";
 import { listPrice } from "./prices.ts";
 import { RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, scopeDomainsOf, scopeGapOf, baseDomain, AUTH_STATES, type PlanState, type AuthState } from "./plan.ts";
 import { deriveIntents, rank as rankIntents } from "./frontier.ts";
+import { crawlToMap } from "./spec.ts";
 import { hostChainHints as computeChainHints, type ChainCluster } from "./chain.ts";
 import { DEFAULT_SKILLS, matchSkills, resolveSkill, type Skill } from "./skills.ts";
 
@@ -1309,6 +1310,45 @@ export interface IntentRow {
 }
 const INTENT_KEY = (t: string, c: string, title: string) => `${t}\u0000${c}\u0000${title}`;
 
+/** Merge `add` into `cur`, keeping the first of each key (module-level twin of setAppMap's local). */
+function mergeByKey<T>(cur: T[], add: T[], key: (x: T) => string): T[] {
+  const seen = new Set(cur.map(key));
+  const out = [...cur];
+  for (const x of add) { const k = key(x); if (k && !seen.has(k)) { seen.add(k); out.push(x); } }
+  return out;
+}
+
+const CRAWL_FOLD_CAP = 40; // crawled endpoints folded into one target's frontier input (bounds a huge crawl)
+/** Map crawled endpoint/url assets onto the target that owns their host, as app-map fragments. This is
+ *  the crawl→graph loop: katana/ffuf/gau/browser output lands in the assets table, and here it becomes
+ *  per-endpoint/object frontier leads without the model re-typing anything. Derivation-time only —
+ *  nothing persisted (syncIntents' INSERT OR IGNORE dedups, assets only grow, so it stays stable). */
+function crawlAssetMap(sessionId: string, targets: { id: string; hosts: string[] }[]): Map<string, { features: AppFeature[]; objects: AppObject[] }> {
+  const out = new Map<string, { features: AppFeature[]; objects: AppObject[] }>();
+  const hostToTarget = new Map<string, string>();
+  for (const t of targets) for (const h of t.hosts) hostToTarget.set(hostKey(h), t.id);
+  if (!hostToTarget.size) return out;
+  let rows: { value: string }[] = [];
+  try { rows = open().query(`SELECT value FROM assets WHERE session_id=? AND kind IN ('endpoint','url')`).all(sessionId) as { value: string }[]; }
+  catch { return out; }
+  if (!rows.length) return out;
+  const linesByTarget = new Map<string, string[]>();
+  for (const r of rows) {
+    const m = r.value.match(/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|GRAPHQL)\s+(\S.*)$/i);
+    const urlPart = (m ? m[2]! : r.value).trim();
+    let host = "";
+    try { host = new URL(urlPart).host; } catch { continue; }
+    const tid = hostToTarget.get(hostKey(host));
+    if (!tid) continue;
+    const arr = linesByTarget.get(tid) ?? []; arr.push(r.value); linesByTarget.set(tid, arr);
+  }
+  for (const [tid, lines] of linesByTarget) {
+    const map = crawlToMap(lines.join("\n"), CRAWL_FOLD_CAP);
+    if (map.features.length || map.objects.length) out.set(tid, { features: map.features as AppFeature[], objects: map.objects as AppObject[] });
+  }
+  return out;
+}
+
 /** Reconcile the persisted intent frontier with the current graph (idempotent, cheap).
  *  Derives the uncovered directions, inserts the new ones, prunes planner intents that are no
  *  longer a live direction (class got covered / gap closed), and closes any intent — agent's
@@ -1317,8 +1357,17 @@ const INTENT_KEY = (t: string, c: string, title: string) => `${t}\u0000${c}\u000
  *  reads (frontier/intentCounts), never inside planView (which stays side-effect free). */
 export function syncIntents(sessionId: string): void {
   const view = planView(sessionId);
+  const crawl = crawlAssetMap(sessionId, view.targets.map((t) => ({ id: t.id, hosts: t.hosts })));
   const derived = rankIntents(deriveIntents({
-    targets: view.targets.map((t) => ({ id: t.id, name: t.name, authState: t.authState, pending: t.pending, objects: t.objects, features: t.features })),
+    targets: view.targets.map((t) => {
+      const extra = crawl.get(t.id);
+      return {
+        id: t.id, name: t.name, authState: t.authState, pending: t.pending,
+        // fold crawled endpoint/url assets into the map so the frontier grows from the crawl itself
+        features: extra ? mergeByKey(t.features, extra.features, (f) => f.name) : t.features,
+        objects: extra ? mergeByKey(t.objects, extra.objects, (o) => o.type) : t.objects,
+      };
+    }),
     reconPending: view.state.reconPending,
     scopeGap: view.scope.gap,
   }));

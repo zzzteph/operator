@@ -23,7 +23,7 @@ import {
 import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
 import { extractTitle, fingerprintTech, sweepHit } from "./sweep.ts";
-import { ingest } from "./spec.ts";
+import { ingest, crawlToMap } from "./spec.ts";
 import { judge, replayable, stripAuthHeaders, type VerifySpec } from "./findcheck.ts";
 import { KNOWN_PATHS } from "./wordlist.ts";
 
@@ -716,6 +716,36 @@ server.registerTool("ingest_spec", {
     `operator_intent close as you finish it; the run won't call itself done while per-endpoint leads are still open.`);
 });
 
+server.registerTool("ingest_crawl", {
+  title: "Ingest raw crawler / content-brute output into the app map",
+  description: "Paste the OUTPUT of a crawl or content brute-force (katana, ffuf, gau, waybackurls, hakrawler, gospider, " +
+    "dirsearch, or any list of URLs/paths) and operator turns it into tracked endpoints — one concrete, per-endpoint intent " +
+    "in operator_next per class — instead of the URLs dying in your scratch output. This is how a katana/ffuf run actually " +
+    "feeds your frontier: run the tool, then pipe its output here. Numeric/uuid id path segments collapse to {id} (so " +
+    "/orders/1001 and /orders/1002 become one /orders/{id} lead and its IDOR object), query params become the endpoint's " +
+    "inputs, and static assets (.js/.css/images) are dropped. Each line may be a bare URL, a bare /path, or \"METHOD url\".",
+  inputSchema: {
+    target: z.string().describe("The target id (from operator_target_add) whose app this crawl covers"),
+    output: z.string().describe("The raw crawler/brute output — paste it whole, one URL or path per line (stdout of katana/ffuf/gau/…)"),
+    tool: z.string().optional().describe("Which tool produced it (katana/ffuf/gau/…) — for the log only"),
+  },
+}, async ({ target, output, tool }) => {
+  if (!store.getTarget(SESSION!, target))
+    return refuse(`unknown target "${target}". Register it with operator_target_add first. See operator_plan_get.`);
+  const text = (output ?? "").trim();
+  if (!text) return refuse(`give me the crawl output: paste the URLs/paths the tool printed (one per line).`);
+  const map = crawlToMap(text);
+  if (!map.endpoints.length)
+    return refuse(`no endpoints found in that output — paste the raw URL/path list a crawler printed (katana/gau/ffuf/…). Lines that are bare URLs, bare /paths, or "METHOD url" all work; static assets (.js/.css/images) are dropped.`);
+  store.setAppMap(SESSION!, target, { features: map.features, objects: map.objects });
+  store.logEvent(SESSION!, "crawl.ingest", { target, tool: tool ?? "", endpoints: map.endpoints.length, objects: map.objects.length }, "ingest_crawl");
+  store.syncIntents(SESSION!);
+  const open = store.openScopedIntents(SESSION!);
+  return ok(`ingested ${map.endpoints.length} endpoint(s) and ${map.objects.length} IDOR object(s) from the crawl into "${target}". ` +
+    `operator_next now holds a concrete intent per endpoint — ${open} open lead(s). Work the top ones and close each with ` +
+    `operator_intent close as you test it; the run won't call itself done while per-endpoint leads are still open.`);
+});
+
 server.registerTool("browser_map", {
   title: "Explore a web app in a real browser and map it",
   description: "Drive a real headless Chromium to EXPLORE an application the way a user's browser does — render it, " +
@@ -759,7 +789,11 @@ server.registerTool("browser_map", {
   if (target) {
     const a = res.auth ?? {};
     const authState = a.tokenStored ? "credentialed" : (a.loginForm || a.saw401) ? "auth_wall" : "unauthenticated";
+    // The endpoints the browser actually fired become tracked FEATURES (one frontier lead per
+    // endpoint × class), not just assets — this is the crawl feeding the graph directly.
+    const apiFeatures = crawlToMap((res.api ?? []).map((x: any) => `${x.method ?? "GET"} ${x.url}`).join("\n")).features;
     store.setAppMap(SESSION!, target, {
+      features: apiFeatures,
       objects: (res.objects ?? []).map((o: any) => ({ type: o.type, id: o.id, note: "seen in a browser API call" })),
       authState,
     });

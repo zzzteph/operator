@@ -1,6 +1,6 @@
 // spec.ts — OpenAPI/Swagger + GraphQL introspection → app-map nodes (pure). No DB needed.
 //   OPERATOR_DB=<scratch>/spec.db bun run test/spec.ts
-import { parseOpenApi, parseGraphQL, deriveObjects, specToMap, ingest, isEndpointName } from "../src/spec.ts";
+import { parseOpenApi, parseGraphQL, deriveObjects, specToMap, ingest, isEndpointName, crawlToEndpoints, crawlToMap } from "../src/spec.ts";
 
 let pass = 0, fail = 0;
 const ok = (name: string, cond: boolean) => { if (cond) pass++; else { fail++; console.log("FAIL:", name); } };
@@ -63,6 +63,31 @@ ok("ingest dispatches graphql", ingest("graphql", gql).endpoints.length === 3);
 ok("garbage openapi → []", parseOpenApi({}).length === 0 && parseOpenApi(null).length === 0 && parseOpenApi("x").length === 0);
 ok("garbage graphql → []", parseGraphQL({}).length === 0 && parseGraphQL("x").length === 0);
 ok("isEndpointName distinguishes endpoints from human features", isEndpointName("GET /api/x") && isEndpointName("GRAPHQL query user") && !isEndpointName("checkout flow"));
+
+// ---------- crawlToEndpoints: raw crawler/brute output → endpoints ----------
+const crawl = crawlToEndpoints([
+  "https://shop.acme.test/api/orders/1001?expand=items",
+  "https://shop.acme.test/api/orders/1002",               // same template as above → collapses
+  "https://shop.acme.test/assets/app.9f8e.js",            // static → dropped
+  "https://shop.acme.test/img/logo.png",                  // static → dropped
+  "POST https://shop.acme.test/api/login",                // method preserved
+  "/admin/users/42",                                      // bare path, numeric id
+  "https://shop.acme.test/search?q=x&page=2",             // query params captured
+  "not a url or path",                                    // ignored
+].join("\n"));
+const cpaths = crawl.map((e) => `${e.method} ${e.path}`);
+ok("crawl: numeric-id segments collapse to {id}", cpaths.includes("GET /api/orders/{id}"));
+ok("crawl: the two /orders/N rows dedupe to one", crawl.filter((e) => e.path === "/api/orders/{id}").length === 1);
+ok("crawl: merged query+path params on the collapsed endpoint", (() => { const e = crawl.find((e) => e.path === "/api/orders/{id}")!; return e.params.includes("expand") && e.params.includes("id"); })());
+ok("crawl: static assets (.js/.png) are dropped", !cpaths.some((p) => /\.js|\.png/.test(p)));
+ok("crawl: a leading METHOD token is honoured", cpaths.includes("POST /api/login"));
+ok("crawl: a bare /path with a numeric id works", cpaths.includes("GET /admin/users/{id}"));
+ok("crawl: query-only endpoint keeps its param names", (() => { const e = crawl.find((e) => e.path === "/search")!; return e.params.includes("q") && e.params.includes("page"); })());
+ok("crawl: non-url/path lines are ignored", !cpaths.some((p) => /not a url/.test(p)));
+ok("crawl: empty/garbage input → []", crawlToEndpoints("").length === 0 && crawlToEndpoints("   \n  ").length === 0);
+const cmap = crawlToMap("https://shop.acme.test/api/invoices/77\nhttps://shop.acme.test/api/users/5");
+ok("crawlToMap: id endpoints yield IDOR objects", cmap.objects.some((o) => o.type === "invoiceId") && cmap.objects.some((o) => o.type === "userId"));
+ok("crawlToMap: one feature per collapsed endpoint, endpoint-shaped", cmap.features.length === 2 && cmap.features.every((f) => isEndpointName(f.name)));
 
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

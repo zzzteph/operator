@@ -150,5 +150,32 @@ ok("auto-close marks the intent found", store.listIntents(sid).some((i) => i.sco
 ok("an unrelated endpoint's intents stay open", store.listIntents(sid).some((i) => i.scope === "GET /api/orders/{id}" && i.status === "open"));
 ok("openScopedIntents dropped after the auto-close", store.openScopedIntents(sid) < scopedBefore);
 
+// ---------- the crawl feeds the graph: url/endpoint ASSETS become per-endpoint intents ----------
+// (store.crawlAssetMap folds recorded crawl assets onto the target that owns their host, at sync time)
+const cs = store.createSession({ title: "Crawl fold", goalText: "t", scopeJson: JSON.stringify([{ kind: "domain", value: "acme.test" }]), configJson: "{}" });
+const ct = store.addTarget(cs, { name: "Shop", hosts: ["shop.acme.test"], authState: "unauthenticated" });
+store.syncIntents(cs);
+const beforeFold = store.openScopedIntents(cs);
+ok("a target with no map and no assets has no scoped leads", beforeFold === 0);
+// what a katana/browser crawl would record in the asset graph (endpoints carry a method; urls don't)
+store.recordAssets(cs, [
+  { kind: "endpoint", value: "POST https://shop.acme.test/api/login" },
+  { kind: "url", value: "https://shop.acme.test/api/orders/1001?expand=items" },
+  { kind: "url", value: "https://shop.acme.test/api/orders/1002" },
+  { kind: "url", value: "https://shop.acme.test/assets/app.9f8e.js" },     // static → dropped
+  { kind: "url", value: "https://out-of-scope.example.com/api/secret" },  // host not a target → ignored
+]);
+store.syncIntents(cs);
+const foldOpen = store.listIntents(cs).filter((i) => i.target_id === ct && i.status === "open");
+ok("crawled url assets mint scoped per-endpoint intents", store.openScopedIntents(cs) > beforeFold);
+ok("the two numeric-id orders collapsed to one /api/orders/{id} lead", foldOpen.filter((i) => /GET \/api\/orders\/\{id\}/.test(i.title)).length > 0);
+ok("the collapsed order endpoint yields an IDOR lead", foldOpen.some((i) => /IDOR\/BOLA on GET \/api\/orders\/\{id\}/.test(i.title)));
+ok("a static .js asset did not become a lead", !foldOpen.some((i) => /app\.9f8e\.js/.test(i.title)));
+ok("an out-of-scope host's url did not become a lead", !foldOpen.some((i) => /\/api\/secret/.test(i.title)) && !store.listIntents(cs).some((i) => /\/api\/secret/.test(i.title)));
+// fold is stable: re-sync neither duplicates nor reopens
+const foldTotal = store.listIntents(cs).length;
+store.syncIntents(cs); store.syncIntents(cs);
+ok("crawl fold is idempotent (no duplicate/reopened leads)", store.listIntents(cs).length === foldTotal);
+
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
