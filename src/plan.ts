@@ -219,6 +219,24 @@ export function discoveryEvidenceOk(evidence: string | undefined): boolean {
   return e.length >= 12 && /\d/.test(e) && DISCOVERY_METHOD.test(e);
 }
 
+// Route & content discovery IS a crawl + a content brute-force: closing it "clean" means you actually
+// CRAWLED the app (katana) and BRUTE-FORCED its paths (ffuf / dirb / ...), not that you walked a short
+// curated list. The evidence must name such a tool and a count — operator_probe_paths alone is not it.
+const CRAWL_BRUTE_METHOD = /\b(katana|ffuf|feroxbuster|gobuster|dirsearch|dirb|wfuzz|gospider|hakrawler|gau|waybackurls|crawl(?:ed|ing|er)?|brute[- ]?forc\w*|fuzz\w*|spider\w*)\b/i;
+export function routeDiscoveryEvidenceOk(evidence: string | undefined): boolean {
+  const e = (evidence ?? "").trim();
+  return e.length >= 12 && /\d/.test(e) && CRAWL_BRUTE_METHOD.test(e);
+}
+
+// Misconfiguration / exposure is closed "clean" only after an exposure scan actually ran against the
+// app — nuclei's exposure/misconfig/CVE templates, or an equivalent sweep of the usual exposed
+// artifacts — with a count. A bare "looked, nothing found" is not proof a scan happened.
+const EXPOSURE_METHOD = /\b(nuclei|exposures?|templates?|misconfig\w*|cve-\d|\.env|\.git|actuator|swagger|openapi|phpinfo|server-status|backup|\.ds_store|web\.config|wp-config)\b/i;
+export function misconfigEvidenceOk(evidence: string | undefined): boolean {
+  const e = (evidence ?? "").trim();
+  return e.length >= 12 && /\d/.test(e) && EXPOSURE_METHOD.test(e);
+}
+
 // ---- cross-target chain hints (a chain perceptor, as a handful of rules) ----
 // Pure analysis of the registered targets: shared stacks, one IdP, dev↔prod pairs, and a finding
 // on one member of a cluster. Surfaced in the correlation nudge so a weak model sees the links.

@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import {
   RECON_CLASSES, APP_CLASSES, RECON_KEYS, APP_KEYS, RECON_TARGET,
-  derivePhase, isDiscoveryClass, discoveryEvidenceOk, type Phase,
+  derivePhase, isDiscoveryClass, discoveryEvidenceOk, routeDiscoveryEvidenceOk, misconfigEvidenceOk, type Phase,
 } from "./plan.ts";
 import { formatFrontier } from "./frontier.ts";
 import { looksLikeTakeover } from "./takeover.ts";
@@ -849,6 +849,14 @@ server.registerTool("coverage_record", {
     return refuse(`a ${outcome} result needs evidence — cite the operator_http_request exchange id (or exact command and output)${outcome === "blocked" ? ` showing what you tried against ${cls} and why it didn't get through` : ` that shows you actually tested ${cls}`}. Otherwise record it as 'na' with a reason.`);
   if (outcome === "clean" && isDiscoveryClass(cls) && !discoveryEvidenceOk(evidence))
     return refuse(`a clean "${cls}" result must show WHAT you enumerated — name the tool or wordlist and how many, e.g. "ffuf: 5000 paths from a wordlist, 3 found" or "subfinder: 300 subdomains, 40 live". A bare "nothing found" is not proof you looked; enumerate properly first, or record 'na' with a reason.`);
+  // route_discovery = a real crawl + a content brute-force, run on the app up front. operator_probe_paths
+  // (a short curated walk) is not enough on its own — katana and ffuf are what actually map the surface.
+  if (outcome === "clean" && cls === "route_discovery" && !routeDiscoveryEvidenceOk(evidence))
+    return refuse(`route_discovery is a crawl + a content brute-force, not a path peek. A clean result must show you actually CRAWLED the app and BRUTE-FORCED its paths — name the tool and a count, e.g. "katana: crawled 240 urls, 12 params" or "ffuf -w paths.txt: 4600 paths, 3 hits (/admin, /.git, /backup)". operator_probe_paths alone is not enough — run katana AND ffuf. If there is genuinely nothing to crawl (e.g. a single JSON endpoint), record 'na' with that reason.`);
+  // misconfig = an exposure scan actually ran. nuclei's exposure/misconfig templates are the tool; a
+  // bare "looked, nothing found" doesn't prove a scan happened.
+  if (outcome === "clean" && cls === "misconfig" && !misconfigEvidenceOk(evidence))
+    return refuse(`a clean misconfig result must show an exposure scan actually ran against this app — nuclei's exposure/misconfig templates (or an equivalent sweep), with a count, e.g. "nuclei -tags exposure,config,backup,files,panel: 180 templates, 0 hits" or "probed /.git /.env /actuator /swagger /server-status: none exposed (5 checked)". Run nuclei exposures up front; don't mark misconfig clean without it. Or 'na' with a reason.`);
   if (outcome === "na" && !note?.trim())
     return refuse(`'na' needs a reason in note — say why ${cls} does not apply to this target.`);
   store.recordCoverage(SESSION!, { targetId: target, cls, outcome, evidence, note });

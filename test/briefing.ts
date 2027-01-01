@@ -43,6 +43,7 @@ ok("crawls each live app with katana", /katana/i.test(b) && /crawl/i.test(b));
 ok("content-brutes with ffuf + the paths wordlist", /ffuf/i.test(b) && /paths\.txt/.test(b));
 ok("runs nuclei exposure templates per app", /nuclei/i.test(b) && /tags exposure/i.test(b));
 ok("no one giant nuclei blast as coverage", /giant blast/i.test(b) && /per app or per cluster/i.test(b));
+ok("the three scanners are mandatory initial exploration", /MANDATORY initial exploration/i.test(b) && /operator will NOT accept a clean/i.test(b));
 ok("a login is just one feature, never a stop", /login is just ONE feature/i.test(b));
 ok("missing credentials never ends exploration", /absence never ends exploration/i.test(b) || /never waits on credentials/i.test(b));
 ok("keep testing everything the app exposes without a session", /keep testing everything the app exposes/i.test(b));

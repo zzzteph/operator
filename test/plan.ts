@@ -5,7 +5,7 @@ import {
   RECON_KEYS, APP_KEYS, RECON_TARGET, pendingOf, derivePhase, coverageGate,
   discoveryEvidenceOk, isDiscoveryClass, correlationHints,
   baseDomain, scopeDomainsOf, scopeGapOf,
-  DEPTH_MIN_EXCHANGES,
+  routeDiscoveryEvidenceOk, misconfigEvidenceOk, DEPTH_MIN_EXCHANGES,
   hostDepthGaps, BATTERY_CLASSES, HOST_DEPTH_MIN, RECON_COMPLETE_MIN, type PlanState, type TargetCoverage,
 } from "../src/plan";
 import { cidrSize, ipInCidr } from "../src/scope";
@@ -53,6 +53,18 @@ ok("discovery: tool + count passes", discoveryEvidenceOk("ffuf: 5000 paths from 
 ok("discovery: subfinder count passes", discoveryEvidenceOk("subfinder found 300 subdomains, 40 live"));
 ok("discovery: scale noun + number passes", discoveryEvidenceOk("tested 320 parameters, none reflected"));
 ok("discovery: words with no number are rejected", !discoveryEvidenceOk("ran ffuf against the wordlist, clean"));
+
+// ---- mandatory scanners: route_discovery needs a real crawl/brute; misconfig needs an exposure scan ----
+ok("route_discovery: operator_probe_paths alone is NOT enough", !routeDiscoveryEvidenceOk("operator_probe_paths walked 30 curated paths, 2 found"));
+ok("route_discovery: a bare count without a crawler is rejected", !routeDiscoveryEvidenceOk("checked 40 paths by hand, nothing"));
+ok("route_discovery: empty is rejected", !routeDiscoveryEvidenceOk("") && !routeDiscoveryEvidenceOk(undefined));
+ok("route_discovery: a katana crawl passes", routeDiscoveryEvidenceOk("katana crawled 240 urls, 12 params"));
+ok("route_discovery: an ffuf content-brute passes", routeDiscoveryEvidenceOk("ffuf -w paths.txt: 4600 paths, 3 hits (/admin, /.git)"));
+ok("route_discovery: a gobuster/dirb run passes", routeDiscoveryEvidenceOk("gobuster dir: 5000 words, 4 found") && routeDiscoveryEvidenceOk("dirb common.txt, 2 of 4600"));
+ok("misconfig: a bare 'looked fine' is NOT enough", !misconfigEvidenceOk("reviewed headers, looked fine"));
+ok("misconfig: empty is rejected", !misconfigEvidenceOk("") && !misconfigEvidenceOk(undefined));
+ok("misconfig: a nuclei exposure scan passes", misconfigEvidenceOk("nuclei -tags exposure,config,backup: 180 templates, 0 hits"));
+ok("misconfig: a concrete exposure sweep passes", misconfigEvidenceOk("probed /.git /.env /actuator /swagger: none exposed (5 checked)"));
 
 // ---- correlation hints ----
 const hShared = correlationHints([
